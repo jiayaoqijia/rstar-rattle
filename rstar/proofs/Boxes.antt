@@ -1,0 +1,42 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The box of a list of children covers their points.
+from RattleGenerated.Prelude use ThisTarget
+mod Boxes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Rattle.rstar.crate.proofs.Trees use covers_append, good_at, grows_left, grows_right, own_box, points_append, take_step
+from Rattle.rstar.specs use Covers, leaves, points
+from native.List use get_elem?, length, take, take-length
+from std.List use append-nil
+from std.List use ◌++◌, ◌∷◌, []
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub envelope_for_children-loop-i-preserved : needs.envelope_for_children-loop-i-preserved-goal
+envelope_for_children-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.children.now in
+    let at : get_elem? xs known.loop-i.i ≡ _ =
+        ap (λ l. get_elem? l known.loop-i.i) (sym known.deref.ensures.value) ∙ known.element-value.is in
+    ( omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is, inv.0)
+    , refl
+    , λ good.
+        let x = known.element-value.value in
+        let grow = known.merged-envelope.ensures.value in
+        let box = subst (λ b. Covers b (leaves x)) (sym known.envelope_of.ensures.value) (own_box x (good_at xs _ x good at)) in
+        let both = covers_append known.merged-envelope.result (points (take known.loop-i.i xs)) (leaves x)
+            (grows_left grow _ (inv.2 good)) (grows_right grow _ box) in
+        let succ : known.loop-i.i + 1 ≡ suc known.loop-i.i = omega in
+        let pieces : points (take (suc known.loop-i.i) xs) ≡ points (take known.loop-i.i xs) ++ leaves x =
+            ap points (take_step xs known.loop-i.i x at) ∙ points_append (take known.loop-i.i xs) (x ∷ []) ∙ ap (λ l. points (take known.loop-i.i xs) ++ l) (append-nil (leaves x)) in
+        subst (λ n. Covers known.merged-envelope.result (points (take n xs))) (sym (known.i.is ∙ succ))
+          (subst (Covers known.merged-envelope.result) (sym pieces) both) )
+
+pub envelope_for_children-returns : needs.envelope_for_children-returns-goal
+envelope_for_children-returns known good =
+    let inv = known.loop-i.invariant in
+    let xs = known.args.children.now in
+    let all : known.loop-i.i ≡ length xs = omega only (known.loop-i-test.is, known.len.ensures.value, inv.0) in
+    subst (λ l. Covers known.loop-i.envelope (points l)) (ap (λ n. take n xs) all ∙ take-length xs) (inv.2 good)

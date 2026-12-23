@@ -1,0 +1,115 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the search for the nearest point needs: no point of a box is nearer than the box, the places of the nodes
+-- seen stay as they were, and a point of a child is a point of its parent.
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_back
+from Rattle.rstar.specs use
+    Box, Covers, Good, GoodKids, Kids, Node, box_distance_2, clamp, distance_2, inside, leaf, leaves, make, parent, points,
+    px, py, view
+from RattleIntegers.Integer use ltb_ℤ, magnitude, ℤ, ◌-ℤ◌
+from RattleIntegers.Proofs.Integer use integers
+from native.List use get_elem?, get_or, length
+from native.Nat use mul-le-mul
+from std.Bool use Bool, false, true
+from Rattle.core.specs.Traits.Cmp use Greater, nat_cmp
+from native.Bool use ltb
+from std.List use List, Mem, map, map-append, [], ◌++◌, ◌∷◌, mem-append, mem-append_left, mem-append_right, mem-cons, mem-cons_self, not-mem-nil
+from RattleOwnership.References use RefValue
+from native.List use length-map
+from native.Bridge use le_prop
+from std.Logic use inl, inr, ∥∥₁_elim, ◌≢◌
+from std.Option use Option, none-ne-some, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One axis: the clamped value is no farther from `v` than any value from `low` to `high`.
+axis : (v low high x : ℤ) → ltb_ℤ x low ≡ false → ltb_ℤ high x ≡ false
+    → magnitude (v -ℤ clamp v low high) ≤ magnitude (v -ℤ x)
+axis v low high x above below = grind (integers)
+
+square : (a b : ℕ) → a ≤ b → a * a ≤ b * b
+square a b le = mul-le-mul le le
+
+-- A point in the box is no nearer to `q` than the box.
+pub box_lower : (e : Box) (q p : List ℤ) → inside e p ≡ true → box_distance_2 e q ≤ distance_2 q p
+box_lower e q p within =
+    let x = axis (px q) e.lx e.ux (px p) (grind (within)) (grind (within)) in
+    let y = axis (py q) e.ly e.uy (py p) (grind (within)) (grind (within)) in
+    omega only (square _ _ x, square _ _ y)
+
+-- A point of a box that covers points: in the box.
+pub covers_mem : (e : Box) (ps : List (List ℤ)) (x : List ℤ) → Covers e ps → Mem x ps → inside e x ≡ true
+covers_mem e [] x _ m = absurd (not-mem-nil m)
+covers_mem e (p ∷ ps) x (cp, cs) m =
+    ∥∥₁_elim (mem-cons.0 m) (hlevel)
+      (λ o. elim o [ inl same ↦ subst (λ y. inside e y ≡ true) (sym same) cp | inr more ↦ covers_mem e ps x cs more ])
+
+-- A point of a child is a point of the parent.
+pub leaves_at : (kids : List Node) (k : ℕ) (n : Node) (x : List ℤ) → get_elem? kids k ≡ some n → Mem x (leaves n)
+    → Mem x (points kids)
+leaves_at [] _ _ _ at _ = absurd (none-ne-some _ at)
+leaves_at (y ∷ ys) zero n x at m = mem-append_left (points ys) (subst (λ z. Mem x (leaves z)) (sym (some_inj.0 at)) m)
+leaves_at (y ∷ ys) (suc k) n x at m = mem-append_right (leaves y) (leaves_at ys k n x at m)
+
+-- A place of the nodes seen keeps its node when more are seen.
+pub at_grown : {A : Type 0} (front back : List A) (i : ℕ) (n : A) → get_elem? front i ≡ some n
+    → get_elem? (front ++ back) i ≡ some n
+at_grown [] _ _ _ at = absurd (none-ne-some _ at)
+at_grown (y ∷ ys) _ zero _ at = at
+at_grown (y ∷ ys) back (suc i) n at = at_grown ys back i n at
+
+pub at_end : {A : Type 0} (front : List A) (n : A) → get_elem? (front ++ n ∷ []) (length front) ≡ some n
+at_end [] n = refl
+at_end (y ∷ ys) n = at_end ys n
+
+pub at_middle : {A : Type 0} (front back : List A) (n : A) → get_elem? (front ++ n ∷ back) (length front) ≡ some n
+at_middle [] _ n = refl
+at_middle (y ∷ ys) back n = at_middle ys back n
+
+pub at_bound : {A : Type 0} (list : List A) (i : ℕ) (n : A) → get_elem? list i ≡ some n → i < length list
+at_bound [] _ _ at = absurd (none-ne-some _ at)
+at_bound (y ∷ ys) zero _ _ = omega
+at_bound (y ∷ ys) (suc i) n at = let rest = at_bound ys i n at in omega
+
+
+pub view_push : (old : List (RefValue Node)) (r : RefValue Node) → view (old ++ r ∷ []) ≡ view old ++ r.now ∷ []
+view_push old r = map-append (λ s. s.now) old (r ∷ [])
+
+pub view_length : (l : List (RefValue Node)) → length (view l) ≡ length l
+view_length l = length-map l (λ s. s.now)
+
+pub leaf_not_parent : {p : List ℤ} {e : Box} {k : Kids} → leaf p ≡ parent e k → ⊥
+leaf_not_parent same = cc
+
+pub leaf_inj : {p r : List ℤ} → leaf p ≡ leaf r → p ≡ r
+leaf_inj same = cc
+
+-- A bound on the one point of a leaf holds for every point of the leaf.
+pub on_leaf : (P : List ℤ → Type 0) → ((y : List ℤ) → IsProp (P y)) → (p y : List ℤ) → P p → Mem y (leaves (leaf p)) → P y
+on_leaf P prop p y holds m =
+    ∥∥₁_elim (mem-cons.0 m) (prop y)
+      (λ o. elim o [ inl same ↦ subst P (sym same) holds | inr none ↦ absurd (not-mem-nil none) ])
+
+-- A point of the middle of a list of nodes is a point of the list.
+pub mem_middle : (pre rest : List Node) (x : Node) (y : List ℤ) → Mem y (leaves x) → Mem y (points (pre ++ x ∷ rest))
+mem_middle [] rest x y m = mem-append_left (points rest) m
+mem_middle (z ∷ zs) rest x y m = mem-append_right (leaves z) (mem_middle zs rest x y m)
+
+
+pub at_view : (l : List (RefValue Node)) (i : ℕ) (r : RefValue Node) → get_elem? l i ≡ some r → get_elem? (view l) i ≡ some r.now
+at_view [] _ _ at = absurd (none-ne-some _ at)
+at_view (y ∷ ys) zero r at = ap (λ z. some z.now) (some_inj.0 at)
+at_view (y ∷ ys) (suc i) r at = at_view ys i r at
+
+-- The heap's order: `nat_cmp a b` isn't `Greater` only if `a ≤ b`.
+pub not_greater : (a b : ℕ) → nat_cmp a b ≢ Greater → a ≤ b
+not_greater a b ne = go (ltb b a) refl
+  where
+    go : (k : Bool) → ltb b a ≡ k → a ≤ b
+    go true is = absurd (ne (let f : ltb a b ≡ false = grind (is) in rw (f, is) refl))
+    go false is = grind (is)
+
+pub nothing : (l : List (List ℤ)) → ((x : List ℤ) → Mem x l → ⊥) → l ≡ []
+nothing [] _ = refl
+nothing (y ∷ ys) none_in = absurd (none_in y mem-cons_self)

@@ -1,0 +1,183 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the points of a list of nodes, and the boxes that cover them, do under appends and permutations.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rstar.specs use
+    Box, Covers, Good, GoodKids, Grows, Sound, Node, envelope_of, inside, kid_leaves, leaves, leaf, make, more, none, parent,
+    points, px, py
+from RattleIntegers.Integer use ltb_ℤ, ℤ
+from native.List use get_elem?, length, set, take, take-length, take_left
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from std.Option use none-ne-some, some, some_inj
+from std.Bool use Bool, false, true
+from std.List use List, Permᴰ, [], ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.List use append_assoc, append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub points_append : (xs ys : List Node) → points (xs ++ ys) ≡ points xs ++ points ys
+points_append [] _ = refl
+points_append (x ∷ xs) ys = ap (λ l. leaves x ++ l) (points_append xs ys) ∙ sym (append_assoc (leaves x) (points xs) (points ys))
+
+pub swap_front : {A : Type 0} (a b c : List A) → Permᴰ (a ++ (b ++ c)) (b ++ (a ++ c))
+swap_front a b c =
+    let s1 : Permᴰ ((a ++ b) ++ c) ((b ++ a) ++ c) = Permᴰ.append_right c (Permᴰ.append_comm a b) in
+    let s2 : Permᴰ (a ++ (b ++ c)) ((b ++ a) ++ c) = subst (λ x. Permᴰ x ((b ++ a) ++ c)) (append_assoc a b c) s1 in
+    subst (λ x. Permᴰ (a ++ (b ++ c)) x) (append_assoc b a c) s2
+
+pub points_permᴰ : {xs ys : List Node} → Permᴰ xs ys → Permᴰ (points xs) (points ys)
+points_permᴰ Permᴰ.nil = Permᴰ.nil
+points_permᴰ (Permᴰ.cons {a} {b} {l₁} e d) =
+    subst (λ c. Permᴰ (leaves a ++ points l₁) (leaves c ++ _)) e (Permᴰ.append_left (leaves a) (points_permᴰ d))
+points_permᴰ (Permᴰ.swap {a} {b} {a'} {b'} {l} e₁ e₂) =
+    let A = leaves a in
+    let B = leaves b in
+    let L = points l in
+    let s1 : Permᴰ ((A ++ B) ++ L) ((B ++ A) ++ L) = Permᴰ.append_right L (Permᴰ.append_comm A B) in
+    let s2 : Permᴰ (A ++ (B ++ L)) ((B ++ A) ++ L) = subst (λ x. Permᴰ x ((B ++ A) ++ L)) (append_assoc A B L) s1 in
+    let step : Permᴰ (A ++ (B ++ L)) (B ++ (A ++ L)) = subst (λ x. Permᴰ (A ++ (B ++ L)) x) (append_assoc B A L) s2 in
+    subst (λ c. Permᴰ (A ++ (B ++ L)) (leaves c ++ (leaves b' ++ L))) e₂
+      (subst (λ c. Permᴰ (A ++ (B ++ L)) (B ++ (leaves c ++ L))) e₁ step)
+points_permᴰ (Permᴰ.trans d₁ d₂) = Permᴰ.trans (points_permᴰ d₁) (points_permᴰ d₂)
+
+pub good_append : (xs ys : List Node) → GoodKids (make xs) → GoodKids (make ys) → GoodKids (make (xs ++ ys))
+good_append [] _ _ g = g
+good_append (x ∷ xs) ys (gx, gxs) g = (gx, good_append xs ys gxs g)
+
+pub good_left : (xs ys : List Node) → GoodKids (make (xs ++ ys)) → GoodKids (make xs)
+good_left [] _ _ = tt
+good_left (x ∷ xs) ys (gx, g) = (gx, good_left xs ys g)
+
+pub good_right : (xs ys : List Node) → GoodKids (make (xs ++ ys)) → GoodKids (make ys)
+good_right [] _ g = g
+good_right (x ∷ xs) ys (_, g) = good_right xs ys g
+
+pub good_permᴰ : {xs ys : List Node} → Permᴰ xs ys → GoodKids (make xs) → GoodKids (make ys)
+good_permᴰ Permᴰ.nil g = g
+good_permᴰ (Permᴰ.cons {a} {b} e d) (ga, g) = (subst Good e ga, good_permᴰ d g)
+good_permᴰ (Permᴰ.swap e₁ e₂) (ga, (gb, g)) = (subst Good e₂ gb, (subst Good e₁ ga, g))
+good_permᴰ (Permᴰ.trans d₁ d₂) g = good_permᴰ d₂ (good_permᴰ d₁ g)
+
+mod _ (e : Box) where
+  pub covers_append : (xs ys : List (List ℤ)) → Covers e xs → Covers e ys → Covers e (xs ++ ys)
+  covers_append [] _ _ c = c
+  covers_append (x ∷ xs) ys (cx, cxs) c = (cx, covers_append xs ys cxs c)
+
+  pub covers_left : (xs ys : List (List ℤ)) → Covers e (xs ++ ys) → Covers e xs
+  covers_left [] _ _ = tt
+  covers_left (x ∷ xs) ys (cx, c) = (cx, covers_left xs ys c)
+
+  pub covers_right : (xs ys : List (List ℤ)) → Covers e (xs ++ ys) → Covers e ys
+  covers_right [] _ c = c
+  covers_right (x ∷ xs) ys (_, c) = covers_right xs ys c
+
+  pub covers_permᴰ : {xs ys : List (List ℤ)} → Permᴰ xs ys → Covers e xs → Covers e ys
+  covers_permᴰ Permᴰ.nil c = c
+  covers_permᴰ (Permᴰ.cons {a} {b} q d) (ca, c) = (subst (λ p. inside e p ≡ true) q ca, covers_permᴰ d c)
+  covers_permᴰ (Permᴰ.swap q₁ q₂) (ca, (cb, c)) =
+      (subst (λ p. inside e p ≡ true) q₂ cb, (subst (λ p. inside e p ≡ true) q₁ ca, c))
+  covers_permᴰ (Permᴰ.trans d₁ d₂) c = covers_permᴰ d₂ (covers_permᴰ d₁ c)
+
+pub grows_left : {a b r : Box} → Grows a b r → (xs : List (List ℤ)) → Covers a xs → Covers r xs
+grows_left _ [] _ = tt
+grows_left g (x ∷ xs) (cx, c) = (g.left x cx, grows_left g xs c)
+
+pub grows_right : {a b r : Box} → Grows a b r → (xs : List (List ℤ)) → Covers b xs → Covers r xs
+grows_right _ [] _ = tt
+grows_right g (x ∷ xs) (cx, c) = (g.right x cx, grows_right g xs c)
+
+no_below_self : (x : ℤ) → ltb_ℤ x x ≡ false
+no_below_self x = grind
+
+-- A sound node's box covers its points.
+pub own_box : (n : Node) → Good n → Covers (envelope_of n) (leaves n)
+own_box (leaf p) _ = (rw (no_below_self (px p), no_below_self (py p)) refl, tt)
+own_box (parent e kids) g = g.0
+
+pub take_append : (xs ys zs : List Node) (k : ℕ) → xs ++ ys ≡ zs → length xs ≡ k → xs ≡ take k zs
+take_append xs ys zs k eq len = sym (take_left xs ys) ∙ ap (λ n. take n (xs ++ ys)) len ∙ ap (take k) eq
+
+pub take_step : {A : Type 0} (xs : List A) (i : ℕ) (x : A) → get_elem? xs i ≡ some x → take (suc i) xs ≡ take i xs ++ x ∷ []
+take_step [] _ _ at = absurd (none-ne-some _ at)
+take_step (y ∷ ys) zero x at = ap (λ z. z ∷ []) (some_inj.0 at)
+take_step (y ∷ ys) (suc i) x at = ap (λ l. y ∷ l) (take_step ys i x at)
+
+pub good_at : (xs : List Node) (i : ℕ) (x : Node) → GoodKids (make xs) → get_elem? xs i ≡ some x → Good x
+good_at [] _ _ _ at = absurd (none-ne-some _ at)
+good_at (y ∷ ys) zero x (g, _) at = subst Good (some_inj.0 at) g
+good_at (y ∷ ys) (suc i) x (_, g) at = good_at ys i x g at
+
+-- The two halves of a permuted list of nodes.
+pub split_halves : (old mid new off : List Node) → Permᴰ old mid → new ++ off ≡ mid
+    → Permᴰ (points old) (points new ++ points off)
+split_halves old mid new off p eq =
+    subst (λ l. Permᴰ (points old) l) (ap points (sym eq) ∙ points_append new off) (points_permᴰ p)
+
+pub good_halves : (old mid new off : List Node) → Permᴰ old mid → new ++ off ≡ mid
+    → GoodKids (make old) → GoodKids (make new) × GoodKids (make off)
+good_halves old mid new off p eq g =
+    let whole : GoodKids (make (new ++ off)) = subst (λ l. GoodKids (make l)) (sym eq) (good_permᴰ p g) in
+    (good_left new off whole, good_right new off whole)
+
+pub push_points : (c : List Node) (t : Node) → points (c ++ t ∷ []) ≡ points c ++ leaves t
+push_points c t = points_append c (t ∷ []) ∙ ap (λ l. points c ++ l) (append-nil (leaves t))
+
+pub covers_grown : (e m : Box) (c : List Node) (t : Node) → Covers e (points c) → Good t
+    → Grows e (envelope_of t) m → Covers m (points c ++ leaves t)
+covers_grown e m c t cov gt grow =
+    covers_append m (points c) (leaves t) (grows_left grow (points c) cov) (grows_right grow (leaves t) (own_box t gt))
+
+pub sound_push : (e m : Box) (c : List Node) (t : Node) → Sound e c → Good t → Grows e (envelope_of t) m
+    → Sound m (c ++ t ∷ [])
+sound_push e m c t s gt grow =
+    ( subst (Covers m) (sym (push_points c t)) (covers_grown e m c t s.0 gt grow)
+    , good_append c (t ∷ []) s.1 (gt, tt) )
+
+pub good_set : (c : List Node) (i : ℕ) (n : Node) → GoodKids (make c) → Good n → GoodKids (make (set c i n))
+good_set [] _ _ g _ = g
+good_set (x ∷ xs) zero n (_, g) gn = (gn, g)
+good_set (x ∷ xs) (suc i) n (gx, g) gn = (gx, good_set xs i n g gn)
+
+-- Putting a new node in place of one: what the old one gave and the new one gives.
+pub set_perm : (c : List Node) (i : ℕ) (n n' : Node) (L R : List (List ℤ)) → get_elem? c i ≡ some n
+    → Permᴰ (leaves n ++ L) (leaves n' ++ R) → Permᴰ (points c ++ L) (points (set c i n') ++ R)
+set_perm [] _ _ _ _ _ at _ = absurd (none-ne-some _ at)
+set_perm (x ∷ xs) zero n n' L R at p =
+    let q : Permᴰ (leaves x ++ L) (leaves n' ++ R) = subst (λ y. Permᴰ (leaves y ++ L) (leaves n' ++ R)) (sym (some_inj.0 at)) p in
+    let s1 : Permᴰ ((leaves x ++ points xs) ++ L) (points xs ++ (leaves x ++ L)) =
+        subst (λ y. Permᴰ y (points xs ++ (leaves x ++ L))) (sym (append_assoc (leaves x) (points xs) L))
+          (swap_front (leaves x) (points xs) L) in
+    let s2 : Permᴰ (points xs ++ (leaves n' ++ R)) ((leaves n' ++ points xs) ++ R) =
+        subst (λ y. Permᴰ (points xs ++ (leaves n' ++ R)) y) (sym (append_assoc (leaves n') (points xs) R))
+          (swap_front (points xs) (leaves n') R) in
+    Permᴰ.trans s1 (Permᴰ.trans (Permᴰ.append_left (points xs) q) s2)
+set_perm (x ∷ xs) (suc i) n n' L R at p =
+    let rec : Permᴰ (points xs ++ L) (points (set xs i n') ++ R) = set_perm xs i n n' L R at p in
+    subst (λ y. Permᴰ y ((leaves x ++ points (set xs i n')) ++ R)) (sym (append_assoc (leaves x) (points xs) L))
+      (subst (λ y. Permᴰ (leaves x ++ (points xs ++ L)) y) (sym (append_assoc (leaves x) (points (set xs i n')) R))
+        (Permᴰ.append_left (leaves x) rec))
+
+pub descend_sound : (e m : Box) (c : List Node) (i : ℕ) (n' t : Node) (H : List (List ℤ)) → Sound e c → Good t
+    → Grows e (envelope_of t) m → Permᴰ (points c ++ leaves t) (points (set c i n') ++ H) → Good n'
+    → Sound m (set c i n')
+descend_sound e m c i n' t H s gt grow p gn =
+    ( covers_left m (points (set c i n')) H (covers_permᴰ m p (covers_grown e m c t s.0 gt grow))
+    , good_set c i n' s.1 gn )
+
+pub descend_sound_split : (e m : Box) (c : List Node) (i : ℕ) (n' t s' : Node) → Sound e c → Good t
+    → Grows e (envelope_of t) m → Permᴰ (points c ++ leaves t) (points (set c i n') ++ leaves s') → Good n' → Good s'
+    → Sound m (set c i n' ++ s' ∷ [])
+descend_sound_split e m c i n' t s' s gt grow p gn gs =
+    ( subst (Covers m) (sym (push_points (set c i n') s')) (covers_permᴰ m p (covers_grown e m c t s.0 gt grow))
+    , good_append (set c i n') (s' ∷ []) (good_set c i n' s.1 gn) (gs, tt) )
+
+pub pop_split : {A : Type 0} (S : List A) (v : A) → get_elem? S (length S - 1) ≡ some v → take (length S - 1) S ++ v ∷ [] ≡ S
+pop_split [] v at = absurd (none-ne-some _ at)
+pop_split (x ∷ xs) v at =
+    let back : length (x ∷ xs) - 1 + 1 ≡ length (x ∷ xs) = omega in
+    sym (take_next (x ∷ xs) (length (x ∷ xs) - 1) at) ∙ ap (λ k. take k (x ∷ xs)) back ∙ take-length (x ∷ xs)
+
+pub rotate : {A : Type 0} (P I V : List A) → Permᴰ (P ++ (I ++ V)) ((P ++ V) ++ I)
+rotate P I V =
+    subst (λ y. Permᴰ (P ++ (I ++ V)) y) (sym (append_assoc P V I)) (Permᴰ.append_left P (Permᴰ.append_comm I V))

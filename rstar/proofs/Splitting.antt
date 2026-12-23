@@ -1,0 +1,68 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `split_off`: popping the back of the children onto a tail, then reversing it.
+from RattleGenerated.Prelude use ThisTarget
+mod Splitting {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use take_next
+from native.List use get_elem?, length, length-take_of_le, take, take-length, take_left
+from std.List use List, append_assoc, reverse, reverse-append, ◌++◌, ◌∷◌, []
+from std.Logic use inl, inr
+from std.List use append-nil, Permᴰ
+use std.List.Permᴰ
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub split_off-loop-at-preserved : needs.split_off-loop-at-preserved-goal
+split_off-loop-at-preserved known =
+    let inv = known.loop-at.invariant in
+    let c = known.loop-at.children in
+    let has : known.args.at < length c = omega only (known.loop-at-test.is, known.len.ensures.value) in
+    elim known.match-pop.branch [
+      inl way ↦
+        let v = way.in-Some.field-0 in
+        let n = length c in
+        let found : get_elem? c (n - 1) ≡ _ = sym known.pop.ensures.last ∙ way.in-Some.is in
+        let rest : known.borrow-pop.new ≡ take (n - 1) c = known.pop.ensures.rest in
+        let tail : known.match-pop.tail ≡ known.loop-at.tail ++ v ∷ [] = way.tail-is ∙ way.push.ensures.value in
+        let whole : take (n - 1) c ++ v ∷ [] ≡ c =
+            sym (take_next c (n - 1) found) ∙ ap (λ k. take k c) (omega only (has)) ∙ take-length c in
+        let size : length known.borrow-pop.new ≡ n - 1 =
+            ap length rest ∙ length-take_of_le (n - 1) c (omega only (has)) in
+        ( inv.0
+        , omega only (size, has)
+        , ap (λ l. known.borrow-pop.new ++ reverse l) tail
+            ∙ ap (λ l. l ++ reverse (known.loop-at.tail ++ v ∷ [])) rest
+            ∙ ap (λ l. take (n - 1) c ++ l) (reverse-append known.loop-at.tail (v ∷ []))
+            ∙ sym (append_assoc (take (n - 1) c) (v ∷ []) (reverse known.loop-at.tail))
+            ∙ ap (λ l. l ++ reverse known.loop-at.tail) whole
+            ∙ inv.2 )
+    | inr way ↦ absurd (omega only (known.pop.ensures.some way.in-None.is, has)) ]
+
+pub split_off-returns-clause-kept : needs.split_off-returns-clause-kept-goal
+split_off-returns-clause-kept known =
+    let inv = known.loop-at.invariant in
+    let c = known.loop-at.children in
+    let size : length c ≡ known.args.at = omega only (known.loop-at-test.is, known.len.ensures.value, inv.1) in
+    known.end-children ∙ sym (take_left c (reverse known.loop-at.tail))
+      ∙ ap (λ k. take k (c ++ reverse known.loop-at.tail)) size ∙ ap (take known.args.at) inv.2
+
+pub split_off-loop-at-init : needs.split_off-loop-at-init-goal
+split_off-loop-at-init known =
+    ( refl, known.requires
+    , ap (λ l. known.args.children.old ++ reverse l) known.new-tail.ensures.value ∙ append-nil known.args.children.old )
+
+pub get_split_axis-loop-axis-init : needs.get_split_axis-loop-axis-init-goal
+get_split_axis-loop-axis-init known =
+    ( Permᴰ.refl _, refl
+    , omega only (known.requires, known.len.ensures.value, known.until.is) )
+
+pub get_split_axis-loop-i-init : needs.get_split_axis-loop-i-init-goal
+get_split_axis-loop-i-init known =
+    let inv = known.loop-axis.invariant in
+    ( Permᴰ.trans inv.0 known.sort_envelopes.ensures.value
+    , known.sort_envelopes.ensures.size ∙ inv.1
+    , inv.2
+    , omega )

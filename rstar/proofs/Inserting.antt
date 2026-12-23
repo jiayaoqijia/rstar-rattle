@@ -1,0 +1,181 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `insert`: the first descent, then the stack of splits to lift and nodes to put in again.
+-- `checked` is im-rattle's (proofs/Mapping.antt).
+from RattleGenerated.Prelude use ThisTarget
+mod Inserting {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Int use SomeIf
+from Rattle.rstar.crate.proofs.Trees use
+    covers_grown, good_append, good_left, good_right, pop_split, push_points, rotate
+from Rattle.rstar.specs use Covers, Good, GoodKids, GoodOutcome, Grows, Sound, handed, leaves, make, parent, points
+from native.List use get_elem?, length, length-append, length-eq-zero_iff, take
+from std.List use List, Permᴰ, append-nil, append_assoc, reverse, reverse-append, reverse-reverse, [], ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Logic use inl, inr
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+checked : {result : Option ℕ} {space n m : ℕ} → space ≡ 2 ^ 64 → SomeIf result (n < space) n → result ≡ some m
+    → (n < 2 ^ 64) × (m ≡ n)
+checked {result = some it} {m = m} wide (fits, is) found =
+    (omega only (fits, wide), sym (some-injective it m found) ∙ is)
+checked {result = none} _ _ found = absurd (grind only (found))
+
+permᴰ_length : {A : Type 0} {l₁ l₂ : List A} → Permᴰ l₁ l₂ → length l₁ ≡ length l₂
+permᴰ_length Permᴰ.nil = refl
+permᴰ_length (Permᴰ.cons _ d) = ap suc (permᴰ_length d)
+permᴰ_length (Permᴰ.swap _ _) = refl
+permᴰ_length (Permᴰ.trans d₁ d₂) = permᴰ_length d₁ ∙ permᴰ_length d₂
+
+pub impl-RTree-insert-loop-nodes_to_reinsert-preserved : needs.impl-RTree-insert-loop-nodes_to_reinsert-preserved-goal
+impl-RTree-insert-loop-nodes_to_reinsert-preserved known =
+    let S = known.loop-nodes_to_reinsert.insertion_stack in
+    let N = known.loop-nodes_to_reinsert.nodes_to_reinsert in
+    let v = known.in-Some.field-0 in
+    let found : get_elem? N (length N - 1) ≡ some v = sym known.pop.ensures.last ∙ known.in-Some.is in
+    let T = take (length N - 1) N in
+    ap (λ l. l ++ reverse known.borrow-pop.new) known.push-in-Some.ensures.value
+      ∙ ap (λ l. (S ++ v ∷ []) ++ reverse l) known.pop.ensures.rest
+      ∙ append_assoc S (v ∷ []) (reverse T)
+      ∙ ap (λ l. S ++ l) (sym (reverse-append T (v ∷ [])) ∙ ap reverse (pop_split N v found))
+      ∙ known.loop-nodes_to_reinsert.invariant
+
+pub impl-RTree-insert-loop-insertion_stack-init : needs.impl-RTree-insert-loop-insertion_stack-init-goal
+impl-RTree-insert-loop-insertion_stack-init known =
+    let first = known.recursive_insert-first.result in
+    let inner = known.recursive_insert-first.ensures.sound known.invariant_of-self.sound.0 tt in
+    let both : (points known.match-first.insertion_stack ≡ handed first) × GoodKids (make known.match-first.insertion_stack) =
+        elim known.match-first.branch [
+          inl way ↦
+            let s = way.in-Split.field-0 in
+            let stack : known.match-first.insertion_stack ≡ s ∷ [] =
+                way.insertion_stack-is ∙ way.push.ensures.value ∙ ap (λ l. l ++ s ∷ []) known.new-insertion_stack.ensures.value in
+            ( ap points stack ∙ append-nil (leaves s) ∙ sym (ap handed way.in-Split.is)
+            , rw stack (subst GoodOutcome way.in-Split.is inner.1, tt) )
+        | inr more ↦ elim more [
+            inl way ↦
+              let a = way.in-Reinsert.field-0 in
+              let empty : way.loop-nodes_to_reinsert.nodes_to_reinsert ≡ [] =
+                  (length-eq-zero_iff _).0 (way.pop.ensures.some way.in-None.is) in
+              let reversed : way.borrow-deref_mut.new ≡ reverse a =
+                  sym way.deref_mut.ensures.after ∙ way.reverse.ensures.value ∙ ap reverse way.deref_mut.ensures.before in
+              let stack : known.match-first.insertion_stack ≡ a =
+                  way.insertion_stack-is
+                    ∙ sym (append-nil way.loop-nodes_to_reinsert.insertion_stack)
+                    ∙ ap (λ l. way.loop-nodes_to_reinsert.insertion_stack ++ reverse l) (sym empty)
+                    ∙ way.loop-nodes_to_reinsert.invariant
+                    ∙ ap reverse reversed ∙ reverse-reverse a in
+              ( ap points stack ∙ sym (ap handed way.in-Reinsert.is)
+              , rw stack (subst GoodOutcome way.in-Reinsert.is inner.1) )
+          | inr way ↦
+              let stack : known.match-first.insertion_stack ≡ [] =
+                  way.insertion_stack-is ∙ known.new-insertion_stack.ensures.value in
+              ( ap points stack ∙ sym (ap handed way.in-Complete.is)
+              , rw stack tt ) ] ] in
+    ( rw (known.fields_of-self.is, both.0) known.recursive_insert-first.ensures.value
+    , inner.0
+    , both.1 )
+
+pub impl-RTree-insert-loop-insertion_stack-preserved : needs.impl-RTree-insert-loop-insertion_stack-preserved-goal
+impl-RTree-insert-loop-insertion_stack-preserved known =
+    let inv = known.loop-insertion_stack.invariant in
+    let X = known.args.self.old ++ known.args.t ∷ [] in
+    let root = known.loop-insertion_stack.self-root in
+    let S = known.loop-insertion_stack.insertion_stack in
+    let I = known.borrow-pop-2.new in
+    let v = known.in-Some-pop.field-0 in
+    let found : get_elem? S (length S - 1) ≡ some v = sym known.pop-2.ensures.last ∙ known.in-Some-pop.is in
+    let whole : I ++ v ∷ [] ≡ S = ap (λ l. l ++ v ∷ []) known.pop-2.ensures.rest ∙ pop_split S v found in
+    let pts : points S ≡ points I ++ leaves v = ap points (sym whole) ∙ push_points I v in
+    let gS : GoodKids (make (I ++ v ∷ [])) = subst (λ l. GoodKids (make l)) (sym whole) inv.2 in
+    let gI : GoodKids (make I) = good_left I (v ∷ []) gS in
+    let gv : Good v = (good_right I (v ∷ []) gS).0 in
+    let P1 : Permᴰ X ((points root.0 ++ leaves v) ++ points I) =
+        Permᴰ.trans (subst (λ l. Permᴰ X (points root.0 ++ l)) pts inv.0) (rotate (points root.0) (points I) (leaves v)) in
+    elim known.match-next.branch [
+      inl way ↦
+        let w = way.in-PerformSplit.field-0 in
+        let vw : v ≡ w = way.in-PerformSplit.is in
+        let oc = way.fields_of-old_root.children in
+        let oe = way.fields_of-old_root.envelope in
+        let m = way.merged-new_envelope.result in
+        let ro : root ≡ (oc, oe) = sym way.replace-old_root.ensures.value ∙ way.fields_of-old_root.is in
+        let c3 : way.fields_of-self-root-3.children ≡ [] =
+            ap (λ p. p.0) (sym way.fields_of-self-root-3.is ∙ way.replace-old_root.ensures.unnamed-2)
+              ∙ way.with_capacity.ensures.value in
+        let kids : way.borrow-push-in-PerformSplit-2.new ≡ parent oe (make oc) ∷ w ∷ [] =
+            way.push-in-PerformSplit-2.ensures.value
+              ∙ ap (λ l. l ++ w ∷ []) way.push-in-PerformSplit.ensures.value
+              ∙ ap (λ l. (l ++ parent way.replace-old_root.result.1 (make way.replace-old_root.result.0) ∷ []) ++ w ∷ []) c3
+              ∙ ap (λ o. parent o.1 (make o.0) ∷ w ∷ []) way.fields_of-old_root.is in
+        let so : Sound oe oc = subst (λ p. Sound p.1 p.0) ro inv.1 in
+        let gw : Good w = subst Good vw gv in
+        let grow : Grows oe _ m =
+            subst (λ b. Grows oe b m) way.envelope_of.ensures.value way.merged-new_envelope.ensures.value in
+        let Pw : Permᴰ X ((points oc ++ leaves w) ++ points I) =
+            subst (λ y. Permᴰ X ((points oc ++ leaves y) ++ points I)) vw
+              (subst (λ y. Permᴰ X ((points y.0 ++ leaves v) ++ points I)) ro P1) in
+        rw (way.self-root-is, way.insertion_stack-is, kids)
+          ( subst (λ l. Permᴰ X ((points oc ++ l) ++ points I)) (sym (append-nil (leaves w))) Pw
+          , ( subst (λ l. Covers m (points oc ++ l)) (sym (append-nil (leaves w))) (covers_grown oe m oc w so.0 gw grow)
+            , (so, (gw, tt)) )
+          , gI )
+    | inr way ↦
+        let w = way.in-PerformReinsert.field-0 in
+        let vw : v ≡ w = way.in-PerformReinsert.is in
+        let gw : Good w = subst Good vw gv in
+        let r = way.forced_insertion.result in
+        let R = way.borrow-forced_insertion.new in
+        let inner = way.forced_insertion.ensures.sound inv.1 gw in
+        let Pw : Permᴰ X ((points root.0 ++ leaves w) ++ points I) =
+            subst (λ y. Permᴰ X ((points root.0 ++ leaves y) ++ points I)) vw P1 in
+        let rest : (points way.match-forced_insertion.insertion_stack ≡ points I ++ handed r)
+                × GoodKids (make way.match-forced_insertion.insertion_stack) =
+            elim way.match-forced_insertion.branch [
+              inl here ↦
+                let s = here.in-Split-forced_insertion.field-0 in
+                let stack : way.match-forced_insertion.insertion_stack ≡ I ++ s ∷ [] =
+                    here.insertion_stack-is ∙ here.push-in-Split.ensures.value in
+                ( ap points stack ∙ push_points I s ∙ ap (λ l. points I ++ l) (sym (ap handed here.in-Split-forced_insertion.is))
+                , rw stack (good_append I (s ∷ []) gI (subst GoodOutcome here.in-Split-forced_insertion.is inner.1, tt)) )
+            | inr here ↦
+                ( ap points here.insertion_stack-is ∙ sym (append-nil (points I))
+                    ∙ ap (λ l. points I ++ l) (sym (ap handed here.in-Complete-forced_insertion.is))
+                , rw here.insertion_stack-is gI ) ] in
+        rw (way.self-root-is, way.insertion_stack-is, rest.0)
+          ( Permᴰ.trans (Permᴰ.trans Pw (Permᴰ.append_right (points I) way.forced_insertion.ensures.value))
+              (Permᴰ.symm (rotate (points R.0) (points I) (handed r)))
+          , inner.0
+          , rest.1 ) ]
+
+pub impl-RTree-insert-invariant_of-self : needs.impl-RTree-insert-invariant_of-self-goal
+impl-RTree-insert-invariant_of-self known =
+    let inv = known.loop-insertion_stack.invariant in
+    let S = known.loop-insertion_stack.insertion_stack in
+    let empty : S ≡ [] = (length-eq-zero_iff _).0 (known.pop-2.ensures.some known.in-None-pop.is) in
+    let P : Permᴰ (known.args.self.old ++ known.args.t ∷ []) (points known.loop-insertion_stack.self-root.0 ++ []) =
+        subst (λ l. Permᴰ (known.args.self.old ++ known.args.t ∷ []) (points known.loop-insertion_stack.self-root.0 ++ points l)) empty inv.0 in
+    let lengths = permᴰ_length P in
+    let sum = checked (sym known.target-width ∙ known.wide_words.address_space) known.checked_add.ensures.value
+        known.in-Some-checked_add.is in
+    let before : known.fields_of-self.size ≡ length known.args.self.old =
+        known.invariant_of-self.sound.1 ∙ ap length (sym known.fields_of-self.is) in
+    record { sound = ( inv.1
+      , omega only (sum.1, before, lengths, length-append known.args.self.old (known.args.t ∷ []),
+          length-append (points known.loop-insertion_stack.self-root.0) []) ) }
+
+pub impl-RTree-insert-returns : needs.impl-RTree-insert-returns-goal
+impl-RTree-insert-returns known =
+    let inv = known.loop-insertion_stack.invariant in
+    let S = known.loop-insertion_stack.insertion_stack in
+    let empty : S ≡ [] = (length-eq-zero_iff _).0 (known.pop-2.ensures.some known.in-None-pop.is) in
+    let P : Permᴰ (known.args.self.old ++ known.args.t ∷ []) (points known.loop-insertion_stack.self-root.0 ++ []) =
+        subst (λ l. Permᴰ (known.args.self.old ++ known.args.t ∷ []) (points known.loop-insertion_stack.self-root.0 ++ points l)) empty inv.0 in
+    let Q : Permᴰ (known.args.self.old ++ known.args.t ∷ []) (points known.loop-insertion_stack.self-root.0) =
+        subst (λ l. Permᴰ (known.args.self.old ++ known.args.t ∷ []) l) (append-nil _) P in
+    rw known.end-self (∣ Permᴰ.symm Q ∣₁)
+

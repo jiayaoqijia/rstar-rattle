@@ -1,0 +1,18 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The order of the heap in the search for the nearest point: by distance, the least first, as the crate's
+-- `RTreeNodeDistanceWrapper` orders.
+use Rattle.core.specs.Traits.Cmp as cmp
+from Rattle.rstar.types use Waiting
+from std.Bool use Bool
+from std.Option use Option, some
+
+abbrev pub impl-Ord-for-Waiting-cmp : Waiting → Waiting → cmp.Ordering
+impl-Ord-for-Waiting-cmp x y = cmp.nat_cmp y.distance x.distance
+
+abbrev pub impl-PartialEq-for-Waiting-eq : Waiting → Waiting → Bool
+impl-PartialEq-for-Waiting-eq x y = cmp.is_eq (impl-Ord-for-Waiting-cmp x y)
+
+abbrev pub impl-PartialOrd-for-Waiting-partial_cmp : Waiting → Waiting → Option cmp.Ordering
+impl-PartialOrd-for-Waiting-partial_cmp x y = some (impl-Ord-for-Waiting-cmp x y)

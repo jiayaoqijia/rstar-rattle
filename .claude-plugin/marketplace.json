@@ -1,0 +1,15 @@
+{
+  "name": "rstar-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use rstar-rattle, a proved R*-tree of points for Rattle: insert, remove, box searches, point lookups and nearest neighbours, whose answers are proved to be exactly the points that the contracts say.",
+  "plugins": [
+    {
+      "name": "rstar-rattle",
+      "source": "./",
+      "description": "Use rstar-rattle, a proved R*-tree of points for Rattle: insert, remove, box searches, point lookups and nearest neighbours, whose answers are proved to be exactly the points that the contracts say."
+    }
+  ]
+}

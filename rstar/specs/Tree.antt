@@ -1,0 +1,179 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a tree is: the list of its points, and boxes that cover them. A contract sees the points in the order of the
+-- tree, which depends on how it was built, and so says what they are up to order.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌*◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use not, pos, ℤ, ◌&&◌, ◌-ℤ◌, ◌||◌
+from RattleIntegers.Integer use ltb_ℤ, magnitude
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, Mem, Perm, map, [], ◌++◌, ◌∷◌
+from native.List use get_elem?
+from std.Option use some
+from RattleOwnership.References use RefValue
+from Prim.Native.Nat use ◌^◌
+from std.Path use ◌≡◌
+
+-- A point is the list of its two coordinates.
+abbrev pub px : List ℤ → ℤ
+px p = get_or p 0 (pos 0)
+
+abbrev pub py : List ℤ → ℤ
+py p = get_or p 1 (pos 0)
+
+-- A box, by its lower and its upper corner. The empty box has its lower corner above its upper one.
+pub record Box : Type 0 where
+  pub lx : ℤ
+  pub ly : ℤ
+  pub ux : ℤ
+  pub uy : ℤ
+
+abbrev pub box : ℤ → ℤ → ℤ → ℤ → Box
+box a b c d = record { lx = a; ly = b; ux = c; uy = d }
+
+-- The lesser and the greater of two numbers.
+abbrev pub lesser : ℤ → ℤ → ℤ
+lesser a b = cond (ltb_ℤ b a) b a
+
+abbrev pub greater : ℤ → ℤ → ℤ
+greater a b = cond (ltb_ℤ a b) b a
+
+-- The smallest box with both points: of the lesser and of the greater coordinates.
+abbrev pub corners : List ℤ → List ℤ → Box
+corners p q = box (lesser (px p) (px q)) (lesser (py p) (py q)) (greater (px p) (px q)) (greater (py p) (py q))
+
+-- Whether the box holds the point, its edges included.
+abbrev pub inside : Box → List ℤ → Bool
+inside e p = not (ltb_ℤ (px p) e.lx) && not (ltb_ℤ e.ux (px p)) && not (ltb_ℤ (py p) e.ly) && not (ltb_ℤ e.uy (py p))
+
+-- Whether two boxes have a point in common, as the crate's `intersects` asks.
+abbrev pub meets : Box → Box → Bool
+meets a b = not (ltb_ℤ b.ux a.lx) && not (ltb_ℤ a.ux b.lx) && not (ltb_ℤ b.uy a.ly) && not (ltb_ℤ a.uy b.ly)
+
+-- The box holds every point of the list.
+abbrev pub Covers : Box → List (List ℤ) → Type 0
+Covers _ [] = Unit {0}
+Covers e (p ∷ ps) = (inside e p ≡ true) × Covers e ps
+
+-- The box `r` holds every point that `a` or `b` holds.
+pub record Grows (a b r : Box) : Type 0 where
+  pub left : (p : List ℤ) → inside a p ≡ true → inside r p ≡ true
+  pub right : (p : List ℤ) → inside b p ≡ true → inside r p ≡ true
+
+-- Only the points that pass the test, in their order.
+abbrev pub keep : (List ℤ → Bool) → List (List ℤ) → List (List ℤ)
+keep _ [] = []
+keep test (p ∷ ps) = cond (test p) (p ∷ keep test ps) (keep test ps)
+
+-- Whether some point passes the test.
+abbrev pub found : (List ℤ → Bool) → List (List ℤ) → Bool
+found _ [] = false
+found test (p ∷ ps) = test p || found test ps
+
+-- The box of one point: the points in it have its coordinates.
+abbrev pub spot : List ℤ → Box
+spot p = box (px p) (py p) (px p) (py p)
+
+-- The tree as a value: a leaf holds a point, and a parent its box and its children.
+mutual
+  pub data Node : Type 0 where
+    leaf : List ℤ → Node
+    parent : Box → Kids → Node
+
+  pub data Kids : Type 0 where
+    none : Kids
+    more : Node → Kids → Kids
+
+abbrev pub make : List Node → Kids
+make [] = none
+make (n ∷ rest) = more n (make rest)
+
+-- The points under a node, from left to right.
+abbrev mutual
+  pub leaves : Node → List (List ℤ)
+  leaves (leaf p) = p ∷ []
+  leaves (parent _ kids) = kid_leaves kids
+
+  pub kid_leaves : Kids → List (List ℤ)
+  kid_leaves none = []
+  kid_leaves (more n rest) = leaves n ++ kid_leaves rest
+
+abbrev pub points : List Node → List (List ℤ)
+points nodes = kid_leaves (make nodes)
+
+-- The box of a node: a leaf's point, or the box that a parent keeps.
+abbrev pub envelope_of : Node → Box
+envelope_of (leaf p) = box (px p) (py p) (px p) (py p)
+envelope_of (parent e _) = e
+
+-- Whether a child is taken off its parent once a point is removed from it: a leaf, or a parent without children.
+abbrev pub spent : Node → Bool
+spent (leaf _) = true
+spent (parent _ none) = true
+spent (parent _ (more _ _)) = false
+
+-- What stays under a child once a point is taken from it: nothing of a leaf, which goes, and the rest of a parent.
+abbrev pub after : Node → List (List ℤ)
+after (leaf _) = []
+after (parent _ kids) = kid_leaves kids
+
+-- Every parent's box covers the points under it.
+abbrev mutual
+  pub Good : Node → Type 0
+  Good (leaf _) = Unit {0}
+  Good (parent e kids) = Covers e (kid_leaves kids) × GoodKids kids
+
+  pub GoodKids : Kids → Type 0
+  GoodKids none = Unit {0}
+  GoodKids (more n rest) = Good n × GoodKids rest
+
+-- A parent node with these children and this box is sound.
+abbrev pub Sound : Box → List Node → Type 0
+Sound e nodes = Covers e (points nodes) × GoodKids (make nodes)
+
+-- What an insertion below a node hands back up: a node split off, nodes to insert again, or nothing.
+pub data Outcome : Type 0 where
+  split : Node → Outcome
+  reinsert : List Node → ℕ → Outcome
+  complete : Outcome
+
+abbrev pub handed : Outcome → List (List ℤ)
+handed (split n) = leaves n
+handed (reinsert nodes _) = points nodes
+handed complete = []
+
+abbrev pub GoodOutcome : Outcome → Type 0
+GoodOutcome (split n) = Good n
+GoodOutcome (reinsert nodes _) = GoodKids (make nodes)
+GoodOutcome complete = Unit {0}
+
+-- The squared distance between two points, exactly.
+abbrev pub distance_2 : List ℤ → List ℤ → ℕ
+distance_2 p q = magnitude (px p -ℤ px q) * magnitude (px p -ℤ px q)
+  + magnitude (py p -ℤ py q) * magnitude (py p -ℤ py q)
+
+-- The value nearest to `v` from `low` to `high`: the crate's `min_point`, one axis.
+abbrev pub clamp : ℤ → ℤ → ℤ → ℤ
+clamp v low high = cond (ltb_ℤ v low) low (cond (ltb_ℤ high v) high v)
+
+-- The squared distance from `q` to the nearest point of the box, as the crate's `AABB::distance_2`.
+abbrev pub box_distance_2 : Box → List ℤ → ℕ
+box_distance_2 e q = distance_2 q (clamp (px q) e.lx e.ux ∷ clamp (py q) e.ly e.uy ∷ [])
+
+-- ---- The search for the nearest point
+
+-- The nodes that the search has seen, by their place.
+abbrev pub view : List (RefValue Node) → List Node
+view nodes = map (λ r. r.now) nodes
+
+-- What a waiting node's distance says: no point of the node is nearer than that, and a point is just that far.
+abbrev pub Bounded : List ℤ → Node → ℕ → Type 0
+Bounded q n d = ((x : List ℤ) → Mem x (leaves n) → d ≤ distance_2 q x) × ((p : List ℤ) → n ≡ leaf p → distance_2 q p ≤ d)
+
+-- A waiting node, at `index` of the nodes seen: bounded, and with points of `all` only.
+abbrev pub Waits : List ℤ → List (List ℤ) → List Node → ℕ → ℕ → Type 0
+Waits q all nodes index d =
+    (n : Node) × (get_elem? nodes index ≡ some n) × Bounded q n d
+    × ((x : List ℤ) → Mem x (leaves n) → Mem x all)

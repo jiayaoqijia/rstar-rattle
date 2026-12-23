@@ -1,0 +1,240 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `extend_heap` and `nearest_neighbor`: the nodes wait on a heap by the distance to their box, and the first point
+-- that comes off it is the nearest.
+from RattleGenerated.Prelude use ThisTarget
+mod Heaps {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rstar.crate.proofs.Nearest use
+    at_bound, at_end, at_grown, at_view, box_lower, covers_mem, leaf_inj, leaf_not_parent, mem_middle, on_leaf,
+    nothing, not_greater, view_length, view_push
+from Rattle.rstar.crate.proofs.Searching {𝓁} use ended, first_of
+from Rattle.rstar.crate.proofs.Trees use good_append, good_at
+from Rattle.rstar.specs use
+    Bounded, Good, GoodKids, Node, Sound, Waits, box_distance_2, distance_2, leaf, leaves, make, parent, points, view
+from Rattle.rstar.types use Waiting
+from RattleIntegers.Integer use ℤ
+from RattleOwnership.References use RefValue
+from native.Bridge use le_prop
+from native.List use get_elem?, length
+from std.HLevel use ⊥_prop
+from std.List use List, Mem, Perm, append-nil, append_assoc, [], ◌++◌, ◌∷◌, mem-append, mem-cons, mem-cons_of_mem, mem-cons_self, not-mem-nil
+use std.List.Perm
+from std.Logic use inl, inr, ∥∥₁_elim, ∥∥₁_map, ∥∥₁_prop
+from std.Option use none, some, some_inj
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub extend_heap-loop-child-init : needs.extend_heap-loop-child-init-goal
+extend_heap-loop-child-init known =
+    let kids : known.args.node.now.0 ≡ known.fields_of-node.children = ap (λ n. n.0) known.fields_of-node.is in
+    let start : known.into_iter.result ≡ known.args.node.now.0 = known.into_iter.ensures.value ∙ sym kids in
+    ( ([], start, sym (append-nil (view known.args.nodes.old)))
+    , (λ e m. m)
+    , (λ e m. ∣ inl m ∣₁)
+    , (λ x m. ∣ inl (subst (λ l. Mem x (points l)) (sym start) m) ∣₁)
+    , subst (λ l. GoodKids (make l)) (sym start) known.requires )
+
+pub extend_heap-loop-child-preserved : needs.extend_heap-loop-child-preserved-goal
+extend_heap-loop-child-preserved known =
+    let inv = known.loop-child.invariant in
+    let q = known.args.query.now in
+    let all = points known.args.node.now.0 in
+    let r = known.in-Some.field-0 in
+    let x = r.now in
+    let rest = known.borrow-next.new in
+    let old = known.loop-child.nodes in
+    let new = known.borrow-push-2.new in
+    let d = known.match-child.distance in
+    let v : Waiting = record { distance = d; index = known.len.result } in
+    let pushed : Perm known.borrow-push.new (v ∷ known.loop-child.heap) = known.push.ensures.value in
+    let step : known.loop-child.child-iterator ≡ x ∷ rest = first_of known.next.ensures.value known.in-Some.is in
+    let g : GoodKids (make (x ∷ rest)) = subst (λ l. GoodKids (make l)) step inv.4 in
+    let pre = inv.0.0 in
+    let whole : pre ++ x ∷ rest ≡ known.args.node.now.0 = ap (λ l. pre ++ l) (sym step) ∙ inv.0.1 in
+    let grown : view new ≡ view old ++ x ∷ [] = ap view known.push-2.ensures.value ∙ view_push old r in
+    let at_v : get_elem? (view new) known.len.result ≡ some x =
+        ap (λ l. get_elem? l known.len.result) grown
+          ∙ ap (λ i. get_elem? (view old ++ x ∷ []) i) (known.len.ensures.value ∙ sym (view_length old))
+          ∙ at_end (view old) x in
+    let bounded : Bounded q x d =
+        elim known.match-child.branch [
+          inl way ↦
+            let f = way.in-Parent.field-0 in
+            let box : f.1 ≡ way.fields_of-data.envelope = ap (λ z. z.1) way.fields_of-data.is in
+            let deq : d ≡ box_distance_2 f.1 q =
+                way.distance-is ∙ way.box_distance_2-distance.ensures.value
+                  ∙ ap (λ b. box_distance_2 b q) (sym box) in
+            let gf : Sound f.1 f.0 = subst Good way.in-Parent.is g.0 in
+            ( (λ y m.
+                let m2 : Mem y (points f.0) = subst (λ n. Mem y (leaves n)) way.in-Parent.is m in
+                let low = box_lower f.1 q y (covers_mem f.1 (points f.0) y gf.0 m2) in
+                subst (λ k. k ≤ distance_2 q y) (sym deq) low)
+            , (λ p isleaf. absurd (leaf_not_parent (sym isleaf ∙ way.in-Parent.is))) )
+        | inr way ↦
+            let p0 = way.in-Leaf.field-0 in
+            let deq : d ≡ distance_2 q p0 = way.distance-is ∙ way.point_distance_2-distance.ensures.value in
+            ( (λ y m.
+                on_leaf (λ z. d ≤ distance_2 q z) (λ z. le_prop) p0 y (omega only (deq))
+                  (subst (λ n. Mem y (leaves n)) way.in-Leaf.is m))
+            , (λ p isleaf.
+                let same : p0 ≡ p = leaf_inj (sym way.in-Leaf.is ∙ isleaf) in
+                subst (λ z. distance_2 q z ≤ d) same (omega only (deq))) ) ] in
+    let within : (y : List ℤ) → Mem y (leaves x) → Mem y all =
+        λ y m. subst (λ l. Mem y (points l)) whole (mem_middle pre rest x y m) in
+    let waits_v : Waits q all (view new) v.index v.distance = (x, at_v, bounded, within) in
+    let keep_at : (i : ℕ) (n : Node) → get_elem? (view old) i ≡ some n → get_elem? (view new) i ≡ some n =
+        λ i n at. ap (λ l. get_elem? l i) grown ∙ at_grown (view old) (x ∷ []) i n at in
+    let into_new : (e : Waiting) → Mem e known.loop-child.heap → Mem e known.borrow-push.new =
+        λ e m. Perm.subset (Perm.symm pushed) e (mem-cons_of_mem v m) in
+    let regrow : (e : Waiting) → Waits q all (view old) e.index e.distance → Waits q all (view new) e.index e.distance =
+        λ e w. (w.0, keep_at e.index w.0 w.1, w.2, w.3) in
+    ( ( pre ++ x ∷ []
+      , append_assoc pre (x ∷ []) rest ∙ whole
+      , grown ∙ ap (λ l. l ++ x ∷ []) inv.0.2 ∙ append_assoc (view known.args.nodes.old) pre (x ∷ []) )
+    , (λ e m. into_new e (inv.1 e m))
+    , (λ e m. ∥∥₁_elim (mem-cons.0 (Perm.subset pushed e m)) ∥∥₁_prop
+          (λ o. elim o [
+              inl same ↦ ∣ inr (subst (λ w. Waits q all (view new) w.index w.distance) (sym same) waits_v) ∣₁
+            | inr before ↦
+                ∥∥₁_map (inv.2 e before) (λ o2. elim o2 [ inl a ↦ inl a | inr w ↦ inr (regrow e w) ]) ]))
+    , (λ y m. ∥∥₁_elim (inv.3 y m) ∥∥₁_prop
+          (λ o. elim o [
+              inl here ↦
+                ∥∥₁_elim (mem-append.0 (subst (λ l. Mem y (points l)) step here)) ∥∥₁_prop
+                  (λ o2. elim o2 [
+                      inl inx ↦ ∣ inr (v, x, Perm.subset (Perm.symm pushed) v mem-cons_self, at_v, inx) ∣₁
+                    | inr inrest ↦ ∣ inl inrest ∣₁ ])
+            | inr found ↦ ∣ inr (found.0, found.1, into_new found.0 found.2, keep_at found.0.index found.1 found.3, found.4) ∣₁ ]))
+    , g.1 )
+
+pub extend_heap-returns : needs.extend_heap-returns-goal
+extend_heap-returns known =
+    let inv = known.loop-child.invariant in
+    let empty : known.loop-child.child-iterator ≡ [] = ended known.next.ensures.value known.in-None.is in
+    let full : inv.0.0 ≡ known.args.node.now.0 = sym (append-nil inv.0.0) ∙ ap (λ l. inv.0.0 ++ l) (sym empty) ∙ inv.0.1 in
+    ap view known.end-nodes ∙ inv.0.2 ∙ ap (λ l. view known.args.nodes.old ++ l) full
+
+pub extend_heap-returns-clause-good : needs.extend_heap-returns-clause-good-goal
+extend_heap-returns-clause-good known g =
+    let inv = known.loop-child.invariant in
+    let empty : known.loop-child.child-iterator ≡ [] = ended known.next.ensures.value known.in-None.is in
+    let full : inv.0.0 ≡ known.args.node.now.0 = sym (append-nil inv.0.0) ∙ ap (λ l. inv.0.0 ++ l) (sym empty) ∙ inv.0.1 in
+    let grown : view known.args.nodes.new ≡ view known.args.nodes.old ++ known.args.node.now.0 =
+        ap view known.end-nodes ∙ inv.0.2 ∙ ap (λ l. view known.args.nodes.old ++ l) full in
+    subst (λ l. GoodKids (make l)) (sym grown)
+      (good_append (view known.args.nodes.old) known.args.node.now.0 g known.requires)
+
+pub impl-RTree-nearest_neighbor-in_bounds-value : needs.impl-RTree-nearest_neighbor-in_bounds-value-goal
+impl-RTree-nearest_neighbor-in_bounds-value known =
+    let inv = known.loop-heap.invariant in
+    let nodes = known.loop-heap.nodes in
+    let t = known.in-Some.field-0 in
+    let took : Perm (t ∷ known.borrow-pop.new) known.loop-heap.heap = rw known.in-Some.is at known.pop.ensures.contents in
+    let t_in : Mem t known.loop-heap.heap = Perm.subset took t mem-cons_self in
+    let sl : known.deref.result.now ≡ nodes = known.deref.ensures.value in
+    ∥∥₁_elim (inv.0 t t_in) le_prop
+      (λ w. subst (λ l. t.index < length l) (sym sl)
+          (subst (λ k. t.index < k) (view_length nodes) (at_bound (view nodes) t.index w.0 w.1)))
+
+pub impl-RTree-nearest_neighbor-extend_heap-in-Parent-requires :
+    needs.impl-RTree-nearest_neighbor-extend_heap-in-Parent-requires-goal
+impl-RTree-nearest_neighbor-extend_heap-in-Parent-requires known =
+    let inv = known.loop-heap.invariant in
+    let nodes = known.loop-heap.nodes in
+    let t = known.in-Some.field-0 in
+    let ev = known.element-value.value in
+    let sl : known.deref.result.now ≡ nodes = known.deref.ensures.value in
+    let at_ev : get_elem? (view nodes) t.index ≡ some ev.now =
+        at_view nodes t.index ev (subst (λ l. get_elem? l t.index ≡ some ev) sl known.element-value.is) in
+    let g : Good ev.now = good_at (view nodes) t.index ev.now inv.2 at_ev in
+    (subst Good known.in-Parent.is g).1
+
+pub impl-RTree-nearest_neighbor-returns-in-Leaf-clause-nearest :
+    needs.impl-RTree-nearest_neighbor-returns-in-Leaf-clause-nearest-goal
+impl-RTree-nearest_neighbor-returns-in-Leaf-clause-nearest known p same =
+    let inv = known.loop-heap.invariant in
+    let q = known.args.query_point in
+    let nodes = known.loop-heap.nodes in
+    let heap = known.loop-heap.heap in
+    let t = known.in-Some.field-0 in
+    let took : Perm (t ∷ known.borrow-pop.new) heap = rw known.in-Some.is at known.pop.ensures.contents in
+    let t_in : Mem t heap = Perm.subset took t mem-cons_self in
+    let ev = known.element-value.value in
+    let sl : known.deref.result.now ≡ nodes = known.deref.ensures.value in
+    let at_ev : get_elem? (view nodes) t.index ≡ some ev.now =
+        at_view nodes t.index ev (subst (λ l. get_elem? l t.index ≡ some ev) sl known.element-value.is) in
+    let p0 = known.in-Leaf.field-0 in
+    let eqp : p0 ≡ p = some_inj.0 same in
+    let isleaf : ev.now ≡ leaf p = known.in-Leaf.is ∙ ap leaf eqp in
+    ( ∥∥₁_elim (inv.0 t t_in) ∥∥₁_prop
+        (λ w.
+          let nl : w.0 ≡ leaf p = some_inj.0 (sym w.1 ∙ at_ev) ∙ isleaf in
+          w.3 p (subst (λ n. Mem p (leaves n)) (sym nl) mem-cons_self))
+    , λ other m.
+        ∥∥₁_elim (inv.1 other m) le_prop
+          (λ c.
+            ∥∥₁_elim (inv.0 c.0 c.2) le_prop
+              (λ we.
+                let nn : we.0 ≡ c.1 = some_inj.0 (sym we.1 ∙ c.3) in
+                let low : c.0.distance ≤ distance_2 q other = we.2.0 other (subst (λ n. Mem other (leaves n)) (sym nn) c.4) in
+                let order : t.distance ≤ c.0.distance =
+                    not_greater t.distance c.0.distance (known.pop.ensures.greatest t c.0 known.in-Some.is c.2) in
+                ∥∥₁_elim (inv.0 t t_in) le_prop
+                  (λ w.
+                    let nl : w.0 ≡ leaf p = some_inj.0 (sym w.1 ∙ at_ev) ∙ isleaf in
+                    let top : distance_2 q p ≤ t.distance = w.2.1 p nl in
+                    omega only (top, order, low)))) )
+
+pub impl-RTree-nearest_neighbor-loop-heap-preserved : needs.impl-RTree-nearest_neighbor-loop-heap-preserved-goal
+impl-RTree-nearest_neighbor-loop-heap-preserved known =
+    let inv = known.loop-heap.invariant in
+    let q = known.args.query_point in
+    let all = known.args.self.now in
+    let nodes = known.loop-heap.nodes in
+    let heap = known.loop-heap.heap in
+    let t = known.in-Some.field-0 in
+    let took : Perm (t ∷ known.borrow-pop.new) heap = rw known.in-Some.is at known.pop.ensures.contents in
+    let t_in : Mem t heap = Perm.subset took t mem-cons_self in
+    let ev = known.element-value.value in
+    let sl : known.deref.result.now ≡ nodes = known.deref.ensures.value in
+    let at_ev : get_elem? (view nodes) t.index ≡ some ev.now =
+        at_view nodes t.index ev (subst (λ l. get_elem? l t.index ≡ some ev) sl known.element-value.is) in
+    let f = known.in-Parent.field-0 in
+    let ext = known.extend_heap-in-Parent.ensures in
+    let nodes2 = known.borrow-extend_heap-in-Parent.new in
+    let grow : (i : ℕ) (n : Node) → get_elem? (view nodes) i ≡ some n → get_elem? (view nodes2) i ≡ some n =
+        λ i n at. ap (λ l. get_elem? l i) ext.value ∙ at_grown (view nodes) f.0 i n at in
+    ( (λ e m.
+        ∥∥₁_elim (ext.added e m) ∥∥₁_prop
+          (λ o. elim o [
+              inl inpop ↦
+                ∥∥₁_map (inv.0 e (Perm.subset took e (mem-cons_of_mem t inpop)))
+                  (λ w. (w.0, grow e.index w.0 w.1, w.2, w.3))
+            | inr w ↦
+                ∥∥₁_map (inv.0 t t_in)
+                  (λ wt.
+                    let tn : wt.0 ≡ ev.now = some_inj.0 (sym wt.1 ∙ at_ev) in
+                    ( w.0, w.1, w.2
+                    , λ x mx. wt.3 x (subst (λ n. Mem x (leaves n)) (sym (tn ∙ known.in-Parent.is)) (w.3 x mx)) )) ]))
+    , (λ x m.
+        ∥∥₁_elim (inv.1 x m) ∥∥₁_prop
+          (λ c.
+            ∥∥₁_elim (mem-cons.0 (Perm.subset (Perm.symm took) c.0 c.2)) ∥∥₁_prop
+              (λ o. elim o [
+                  inl same ↦
+                    let at_c : get_elem? (view nodes) t.index ≡ some c.1 =
+                        subst (λ w. get_elem? (view nodes) w.index ≡ some c.1) same c.3 in
+                    let cn : c.1 ≡ ev.now = some_inj.0 (sym at_c ∙ at_ev) in
+                    ext.covers x (subst (λ n. Mem x (leaves n)) (cn ∙ known.in-Parent.is) c.4)
+                | inr inpop ↦ ∣ (c.0, c.1, ext.kept c.0 inpop, grow c.0.index c.1 c.3, c.4) ∣₁ ])))
+    , ext.good inv.2 )
+
+pub impl-RTree-nearest_neighbor-returns-clause-empty : needs.impl-RTree-nearest_neighbor-returns-clause-empty-goal
+impl-RTree-nearest_neighbor-returns-clause-empty known _ =
+    let inv = known.loop-heap.invariant in
+    let gone : known.loop-heap.heap ≡ [] = (rw known.in-None.is at known.pop.ensures.contents).0 in
+    nothing known.args.self.now
+      (λ x m. ∥∥₁_elim (inv.1 x m) ⊥_prop (λ c. not-mem-nil (subst (λ h. Mem c.0 h) gone c.2)))

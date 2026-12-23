@@ -1,0 +1,128 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `locate_node` and `contains_node`: a loop over the children, which skips a child whose box misses the query.
+from RattleGenerated.Prelude use ThisTarget
+mod Searching {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Rattle.core.specs.Traits.Iterator use YieldsFirstRef
+from Rattle.rstar.crate.proofs.Queries use found_append, keep_append, pruned_found, pruned_keep
+from Rattle.rstar.specs use Good, GoodKids, Sound, found, inside, keep, leaves, make, meets, points
+from RattleIntegers.Integer use ℤ
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, append-nil, append_assoc, [], ◌++◌, ◌∷◌
+from std.Logic use Lift, inl, inr
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub first_of {ℓ} : {A : Type 0} {before after : List A} {r : Option (RefValue A)} {x : RefValue A}
+    → Lift {0, ℓ} (YieldsFirstRef before r after) → r ≡ some x → before ≡ x.now ∷ after
+first_of {before = before} {after = after} step found =
+    (subst (λ o. Lift (YieldsFirstRef before o after)) found step).lower
+
+keep_one : (test : List ℤ → Bool) (p : List ℤ) → test p ≡ true → keep test (p ∷ []) ≡ p ∷ []
+keep_one test p passes = rw passes refl
+
+keep_none : (test : List ℤ → Bool) (p : List ℤ) → test p ≡ false → keep test (p ∷ []) ≡ []
+keep_none test p fails = rw fails refl
+
+pub locate_node-loop-child-preserved : needs.locate_node-loop-child-preserved-goal
+locate_node-loop-child-preserved known =
+    let inv = known.loop-child.invariant in
+    let E = inside known.args.envelope.now in
+    let now = known.loop-child.found in
+    let rest = known.borrow-next.new in
+    let x = known.in-Some.field-0.now in
+    let step : known.loop-child.child-iterator ≡ x ∷ rest = first_of known.next.ensures.value known.in-Some.is in
+    let g : GoodKids (make (x ∷ rest)) = subst (λ l. GoodKids (make l)) step inv.1 in
+    let adds : known.match-child.found ≡ now ++ keep E (leaves x) =
+        elim known.match-child.branch [
+          inl way ↦
+            let p = way.in-Leaf.field-0 in
+            way.found-is ∙ elim way.if-contains_point.branch [
+                inl b ↦
+                  let passes : E p ≡ true = sym way.contains_point.ensures.value ∙ b.if-contains_point.is in
+                  b.found-is ∙ b.push.ensures.value ∙ ap (λ l. now ++ l) (sym (keep_one E p passes))
+                    ∙ ap (λ n. now ++ keep E (leaves n)) (sym way.in-Leaf.is)
+              | inr b ↦
+                  let fails : E p ≡ false = sym way.contains_point.ensures.value ∙ b.if-contains_point.is in
+                  b.found-is ∙ sym (append-nil now) ∙ ap (λ l. now ++ l) (sym (keep_none E p fails))
+                    ∙ ap (λ n. now ++ keep E (leaves n)) (sym way.in-Leaf.is) ]
+        | inr way ↦
+            let d = way.in-Parent.field-0 in
+            way.found-is ∙ elim way.if-intersects.branch [
+                inl b ↦ b.found-is ∙ b.locate_node.ensures.value ∙ ap (λ n. now ++ keep E (leaves n)) (sym way.in-Parent.is)
+              | inr b ↦
+                  let box : d.1 ≡ way.fields_of-data.envelope = ap (λ q. q.1) way.fields_of-data.is in
+                  let misses : meets known.args.envelope.now d.1 ≡ false =
+                      subst (λ c. meets known.args.envelope.now c ≡ false) (sym box)
+                        (sym way.intersects.ensures.value ∙ b.if-intersects.is) in
+                  let gd : Sound d.1 d.0 = subst Good way.in-Parent.is g.0 in
+                  b.found-is ∙ sym (append-nil now)
+                    ∙ ap (λ l. now ++ l) (sym (pruned_keep known.args.envelope.now d.1 (points d.0) gd.0 misses))
+                    ∙ ap (λ n. now ++ keep E (leaves n)) (sym way.in-Parent.is) ] ] in
+    ( ap (λ l. l ++ keep E (points rest)) adds
+        ∙ append_assoc now (keep E (leaves x)) (keep E (points rest))
+        ∙ ap (λ l. now ++ l) (sym (keep_append E (leaves x) (points rest)))
+        ∙ ap (λ l. now ++ keep E (points l)) (sym step)
+        ∙ inv.0
+    , g.1 )
+
+pub ended {ℓ} : {A : Type 0} {before after : List A} {r : Option (RefValue A)}
+    → Lift {0, ℓ} (YieldsFirstRef before r after) → r ≡ none → before ≡ []
+ended {before = before} {after = after} step missing =
+    (subst (λ o. Lift (YieldsFirstRef before o after)) missing step).lower.0
+
+pub locate_node-returns : needs.locate_node-returns-goal
+locate_node-returns known =
+    let inv = known.loop-child.invariant in
+    let E = inside known.args.envelope.now in
+    let now = known.loop-child.found in
+    let empty : known.loop-child.child-iterator ≡ [] = ended known.next.ensures.value known.in-None.is in
+    known.end-found ∙ sym (append-nil now) ∙ ap (λ l. now ++ keep E (points l)) (sym empty) ∙ inv.0
+
+pub contains_node-loop-child-preserved : needs.contains_node-loop-child-preserved-goal
+contains_node-loop-child-preserved known =
+    let inv = known.loop-child.invariant in
+    let S = inside known.args.spot.now in
+    let rest = known.borrow-next.new in
+    let x = known.in-Some.field-0.now in
+    let step : known.loop-child.child-iterator ≡ x ∷ rest = first_of known.next.ensures.value known.in-Some.is in
+    let g : GoodKids (make (x ∷ rest)) = subst (λ l. GoodKids (make l)) step inv.1 in
+    let none_here : found S (leaves x) ≡ false =
+        elim known.match-child.branch [
+          inl way ↦
+            let fails : S way.in-Leaf.field-0 ≡ false = sym way.contains_point.ensures.value ∙ way.if-contains_point.is in
+            rw (way.in-Leaf.is, fails) refl
+        | inr way ↦
+            let d = way.in-Parent.field-0 in
+            let gd : Sound d.1 d.0 = subst Good way.in-Parent.is g.0 in
+            rw way.in-Parent.is (elim way.not-then-intersects.branch [
+                inl b ↦
+                  let box : d.1 ≡ way.fields_of-data.envelope = ap (λ q. q.1) way.fields_of-data.is in
+                  let misses : meets d.1 known.args.spot.now ≡ false =
+                      subst (λ c. meets c known.args.spot.now ≡ false) (sym box)
+                        (sym way.intersects.ensures.value ∙ b.if-intersects.is) in
+                  pruned_found d.1 known.args.spot.now (points d.0) gd.0 misses
+              | inr b ↦ sym b.contains_node.ensures.value ∙ b.if-contains_node.is ]) ] in
+    ( ap (λ c. c || found S (points rest)) (sym none_here)
+        ∙ sym (found_append S (leaves x) (points rest))
+        ∙ ap (λ l. found S (points l)) (sym step)
+        ∙ inv.0
+    , g.1 )
+
+pub contains_node-returns-then-contains_node : needs.contains_node-returns-then-contains_node-goal
+contains_node-returns-then-contains_node known =
+    let inv = known.loop-child.invariant in
+    let S = inside known.args.spot.now in
+    let rest = known.borrow-next.new in
+    let x = known.in-Some.field-0.now in
+    let step : known.loop-child.child-iterator ≡ x ∷ rest = first_of known.next.ensures.value known.in-Some.is in
+    let here : found S (leaves x) ≡ true =
+        rw known.in-Parent.is (sym known.contains_node.ensures.value ∙ known.if-contains_node.is) in
+    ap (λ c. c || found S (points rest)) (sym here)
+      ∙ sym (found_append S (leaves x) (points rest))
+      ∙ ap (λ l. found S (points l)) (sym step)
+      ∙ inv.0

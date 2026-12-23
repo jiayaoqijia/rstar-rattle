@@ -1,0 +1,332 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `remove`: the first point equal to the one asked for is taken off, depth first, and a child that is left without
+-- points goes, by `swap_remove`, which puts the last child in its place.
+from RattleGenerated.Prelude use ThisTarget
+mod Removing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use not, ◌&&◌, ◌||◌
+from Rattle.rstar.crate.proofs.Queries use found_append, pruned_found
+from Rattle.rstar.crate.proofs.Trees use good_at, good_set, points_append, pop_split, push_points, set_perm, take_step
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_set_same, at_take
+from Rattle.alloc.specs.Vec use swap_remove
+from Rattle.rstar.specs use Box, Covers, Good, GoodKids, Kids, Node, Sound, after, found, inside, kid_leaves, leaf, leaves, make, meets, more, none, parent, points, spot, spent
+from RattleIntegers.Integer use ℤ
+from native.List use
+    get_elem?, get_elem?-eq-get_or, get_or, length-eq-zero_iff, get_or-set-ne, get_or-set_same, length, length-set, set, set-get_or, set-set,
+    take, take-length, take-set, take-set_of_le
+from std.Bool use Bool, false, true
+from std.Option use none-ne-some, some, some_inj
+from std.List use List, Permᴰ, [], ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Two points are equal when both coordinates are.
+pub pair_eq : (a b : List ℤ) → length a ≡ 2 → length b ≡ 2 → (x y : ℤ)
+    → get_elem? a 0 ≡ some x → get_elem? b 0 ≡ some x → get_elem? a 1 ≡ some y → get_elem? b 1 ≡ some y → a ≡ b
+pair_eq (a0 ∷ a1 ∷ []) (b0 ∷ b1 ∷ []) _ _ x y h0 k0 h1 k1 =
+    let e0 : a0 ≡ b0 = some_inj.0 h0 ∙ sym (some_inj.0 k0) in
+    let e1 : a1 ≡ b1 = some_inj.0 h1 ∙ sym (some_inj.0 k1) in
+    rw (e0, e1) refl
+pair_eq [] _ la _ _ _ _ _ _ _ = absurd omega
+pair_eq (_ ∷ []) _ la _ _ _ _ _ _ _ = absurd omega
+pair_eq (_ ∷ _ ∷ _ ∷ _) _ la _ _ _ _ _ _ _ = absurd omega
+pair_eq (_ ∷ _ ∷ []) [] _ lb _ _ _ _ _ _ = absurd omega
+pair_eq (_ ∷ _ ∷ []) (_ ∷ []) _ lb _ _ _ _ _ _ = absurd omega
+pair_eq (_ ∷ _ ∷ []) (_ ∷ _ ∷ _ ∷ _) _ lb _ _ _ _ _ _ = absurd omega
+
+-- A coordinate that was read.
+pub coord : (l : List ℤ) (i : ℕ) (d v : ℤ) → get_elem? l i ≡ some v → get_or l i d ≡ v
+coord [] _ _ _ h = absurd (none-ne-some _ h)
+coord (x ∷ xs) zero _ _ h = some_inj.0 h
+coord (x ∷ xs) (suc i) d v h = coord xs i d v h
+
+-- A point with another first or second coordinate is not at the spot.
+pub off_x : (p t : List ℤ) (x y : ℤ) → get_elem? p 0 ≡ some x → get_elem? t 0 ≡ some y → (x ≡ y → ⊥)
+    → found (inside (spot t)) (p ∷ []) ≡ false
+off_x p t x y hp ht ne = grind (coord p 0 _ x hp, coord t 0 _ y ht)
+
+pub off_y : (p t : List ℤ) (x y : ℤ) → get_elem? p 1 ≡ some x → get_elem? t 1 ≡ some y → (x ≡ y → ⊥)
+    → found (inside (spot t)) (p ∷ []) ≡ false
+off_y p t x y hp ht ne = grind (coord p 1 _ x hp, coord t 1 _ y ht)
+
+-- A box that doesn't hold the spot holds no point at it.
+pub not_at : (e : Box) (ps : List (List ℤ)) (t : List ℤ) → Covers e ps → inside e t ≡ false → found (inside (spot t)) ps ≡ false
+not_at e ps t c out = pruned_found e (spot t) ps c out
+
+permᴰ_length : {A : Type 0} {l₁ l₂ : List A} → Permᴰ l₁ l₂ → length l₁ ≡ length l₂
+permᴰ_length Permᴰ.nil = refl
+permᴰ_length (Permᴰ.cons _ d) = ap suc (permᴰ_length d)
+permᴰ_length (Permᴰ.swap _ _) = refl
+permᴰ_length (Permᴰ.trans d₁ d₂) = permᴰ_length d₁ ∙ permᴰ_length d₂
+
+-- What `swap_remove` leaves, after the child at `i` was set: the front, when `i` is the last place ...
+pub swap_last : (c : List Node) (i : ℕ) (m : Node) → i < length c → i ≡ length c - 1
+    → swap_remove (set c i m) i m ≡ take i c
+swap_last c i m lt e =
+    let lenset : length (set c i m) - 1 ≡ i = ap (λ x. x - 1) (length-set c i m) ∙ sym e in
+    let le : i ≤ i = omega in
+    rw (lenset, get_or-set_same c i m m lt, set-set c i m m, take-set_of_le i c i m le) refl
+
+-- ... and else the front with the last child in place of the one at `i`.
+pub swap_middle : (c : List Node) (i : ℕ) (m : Node) → i < length c - 1
+    → swap_remove (set c i m) i m ≡ set (take (length c - 1) c) i (get_or c (length c - 1) m)
+swap_middle c i m lt =
+    let lenset : length (set c i m) - 1 ≡ length c - 1 = ap (λ x. x - 1) (length-set c i m) in
+    let ne : i ≡ length c - 1 → ⊥ = λ e. absurd omega in
+    rw (lenset, get_or-set-ne c i (length c - 1) m m ne, set-set c i m (get_or c (length c - 1) m),
+        take-set (length c - 1) c i (get_or c (length c - 1) m)) refl
+
+-- Taking the child at `i` out by `swap_remove`, whatever was set there, leaves the points of the others.
+pub swap_points : (c : List Node) (i : ℕ) (n m : Node) → get_elem? c i ≡ some n
+    → Permᴰ (points c) (leaves n ++ points (swap_remove (set c i m) i m))
+swap_points c i n m at =
+    let lt : i < length c = at_bound c i at in
+    let k = length c - 1 in
+    let z = get_or c k m in
+    let kl : k < length c = omega in
+    let atk : get_elem? c k ≡ some z = get_elem?-eq-get_or c m kl in
+    let whole : take k c ++ z ∷ [] ≡ c = pop_split c z atk in
+    let split : points c ≡ points (take k c) ++ leaves z = ap points (sym whole) ∙ push_points (take k c) z in
+    let cases : (i ≡ k) ⊎ (i < k) = omega in
+    elim cases [
+      inl same ↦
+        let nz : n ≡ z = some_inj.0 (sym at ∙ rw same atk) in
+        let rest : swap_remove (set c i m) i m ≡ take k c = swap_last c i m lt same ∙ ap (λ j. take j c) same in
+        rw (split, rest, nz) (Permᴰ.append_comm (points (take k c)) (leaves z))
+    | inr below ↦
+        let front : get_elem? (take k c) i ≡ some n = at_take c k i below ∙ at in
+        let swapped : Permᴰ (points (take k c) ++ leaves z) (points (set (take k c) i z) ++ leaves n) =
+            set_perm (take k c) i n z (leaves z) (leaves n) front (Permᴰ.append_comm (leaves n) (leaves z)) in
+        rw (split, swap_middle c i m below)
+          (Permᴰ.trans swapped (Permᴰ.append_comm (points (set (take k c) i z)) (leaves n))) ]
+
+pub spent_after : (n : Node) → spent n ≡ true → after n ≡ []
+spent_after (leaf _) _ = refl
+spent_after (parent _ none) _ = refl
+spent_after (parent _ (more _ _)) h = absurd (grind only h)
+
+pub kept_after : (n : Node) → spent n ≡ false → after n ≡ leaves n
+kept_after (leaf _) h = absurd (grind only h)
+kept_after (parent _ none) h = absurd (grind only h)
+kept_after (parent _ (more _ _)) _ = refl
+
+pub good_take : (l : List Node) (k : ℕ) → GoodKids (make l) → GoodKids (make (take k l))
+good_take [] zero _ = tt
+good_take [] (suc _) _ = tt
+good_take (x ∷ xs) zero _ = tt
+good_take (x ∷ xs) (suc k) (gx, g) = (gx, good_take xs k g)
+
+pub good_get_or : (l : List Node) (k : ℕ) (x : Node) → GoodKids (make l) → Good x → Good (get_or l k x)
+good_get_or [] _ _ _ gx = gx
+good_get_or (y ∷ ys) zero _ (gy, _) _ = gy
+good_get_or (y ∷ ys) (suc k) x (_, g) gx = good_get_or ys k x g gx
+
+pub good_swap : (d : List Node) (i : ℕ) (x : Node) → GoodKids (make d) → Good x → GoodKids (make (swap_remove d i x))
+good_swap d i x g gx =
+    good_take (set d i (get_or d (length d - 1) x)) (length d - 1)
+      (good_set d i (get_or d (length d - 1) x) g (good_get_or d (length d - 1) x g gx))
+
+pub set_same : {A : Type 0} (c : List A) (i : ℕ) (n : A) → get_elem? c i ≡ some n → set c i n ≡ c
+set_same [] _ _ at = absurd (none-ne-some _ at)
+set_same (x ∷ xs) zero n at = ap (λ y. y ∷ xs) (sym (some_inj.0 at))
+set_same (x ∷ xs) (suc i) n at = ap (λ ys. x ∷ ys) (set_same xs i n at)
+
+pub take_all : {A : Type 0} (c : List A) (i : ℕ) → length c ≤ i → take i c ≡ c
+take_all [] zero _ = refl
+take_all [] (suc _) _ = refl
+take_all (x ∷ xs) zero h = absurd omega
+take_all (x ∷ xs) (suc i) h = ap (λ ys. x ∷ ys) (take_all xs i omega)
+
+pub remove_first_recursive-remove_from_child-requires : needs.remove_first_recursive-remove_from_child-requires-goal
+remove_first_recursive-remove_from_child-requires known =
+    let inv = known.loop-index.invariant in
+    let s = rw (sym inv.0, known.fields_of-node-2.is) at known.requires in
+    let at : get_elem? known.fields_of-node-2.children known.loop-index.index ≡ _ =
+        ap (λ l. get_elem? l known.loop-index.index) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    good_at known.fields_of-node-2.children known.loop-index.index _ s.1 at
+
+pub remove_first_recursive-loop-index-preserved : needs.remove_first_recursive-loop-index-preserved-goal
+remove_first_recursive-loop-index-preserved known =
+    let inv = known.loop-index.invariant in
+    let c = known.fields_of-node-2.children in
+    let i = known.loop-index.index in
+    let n = known.element-value.value in
+    let at : get_elem? c i ≡ some n = ap (λ l. get_elem? l i) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    let miss = known.remove_from_child.ensures.missing known.in-None.is in
+    let same : known.borrow-deref_mut.new ≡ c =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l i known.borrow-remove_from_child.new) known.deref_mut.ensures.before
+          ∙ ap (λ m. set c i m) miss.0 ∙ set_same c i n at in
+    let lt : i < length c = omega only (known.loop-index-test.is, known.len.ensures.value) in
+    let step : points (take (suc i) c) ≡ points (take i c) ++ leaves n =
+        ap points (take_step c i n at) ∙ push_points (take i c) n in
+    let succ : known.index.result ≡ suc i = known.index.is ∙ omega in
+    let f : found (inside (spot known.args.t.now)) (points (take i c)) ≡ false = rw known.fields_of-node-2.is at inv.2 in
+    ( rw (same, sym known.fields_of-node-2.is) inv.0
+    , rw (same, succ) omega
+    , rw (same, succ, step, found_append (inside (spot known.args.t.now)) (points (take i c)) (leaves n), f, miss.1) refl )
+
+pub remove_first_recursive-returns-clause-missing : needs.remove_first_recursive-returns-clause-missing-goal
+remove_first_recursive-returns-clause-missing known _ =
+    let inv = known.loop-index.invariant in
+    let c = known.fields_of-node-2.children in
+    let all : take known.loop-index.index c ≡ c =
+        take_all c known.loop-index.index (omega only (known.loop-index-test.is, known.len.ensures.value)) in
+    let f : found (inside (spot known.args.t.now)) (points (take known.loop-index.index c)) ≡ false =
+        rw known.fields_of-node-2.is at inv.2 in
+    ( known.end-node ∙ inv.0
+    , rw (sym inv.0, known.fields_of-node-2.is) (rw all at f) )
+
+pub remove_from_child-returns-clause-found : needs.remove_from_child-returns-clause-found-goal
+remove_from_child-returns-clause-found known p hit =
+    elim known.match-child.branch [
+      inl way ↦
+        elim way.after-if-leaf-t.branch [
+          inl w ↦
+            let same : way.in-Leaf.field-0 ≡ p = cc (hit, way.value-is, w.value-is) in
+            let at_t : p ≡ known.args.t.now =
+                sym same ∙ pair_eq way.in-Leaf.field-0 known.args.t.now way.ranges-leaf.leaf-length known.ranges.t-length
+                  way.element-t.value w.element-t-2.value
+                  (way.element-leaf.is ∙ ap some w.if-leaf-t.is) way.element-t.is
+                  (w.element-leaf-2.is ∙ ap some w.if-leaf-t-then-leaf-t.is) w.element-t-2.is in
+            ( at_t
+            , rw (known.end-child, way.child-is, way.in-Leaf.is, same) (Permᴰ.cons refl Permᴰ.nil) )
+        | inr w ↦ absurd (none-ne-some _ (sym w.value-is ∙ sym way.value-is ∙ hit)) ]
+    | inr way ↦
+        elim way.if-contains_point.branch [
+          inl w ↦
+            let r = w.remove_first_recursive.ensures.found p (sym w.value-is ∙ sym way.value-is ∙ hit) in
+            (r.0, rw (known.end-child, way.child-is, way.in-Parent.is) r.1)
+        | inr w ↦ absurd (none-ne-some _ (sym w.value-is ∙ sym way.value-is ∙ hit)) ] ]
+
+pub remove_from_child-returns-clause-missing : needs.remove_from_child-returns-clause-missing-goal
+remove_from_child-returns-clause-missing known gone =
+    elim known.match-child.branch [
+      inl way ↦
+        elim way.after-if-leaf-t.branch [
+          inl w ↦ absurd (none-ne-some _ (sym gone ∙ way.value-is ∙ w.value-is))
+        | inr w ↦
+            elim w.not-then-leaf-t.branch [
+              inl x ↦
+                ( rw (known.end-child, way.child-is, x.end-leaf, way.in-Leaf.is) refl
+                , rw way.in-Leaf.is (off_x way.in-Leaf.field-0 known.args.t.now _ _ way.element-leaf.is way.element-t.is x.if-leaf-t.is) )
+            | inr x ↦
+                ( rw (known.end-child, way.child-is, x.end-leaf, way.in-Leaf.is) refl
+                , rw way.in-Leaf.is (off_y way.in-Leaf.field-0 known.args.t.now _ _ x.element-leaf-2.is x.element-t-2.is x.if-leaf-t-then-leaf-t.is) ) ] ]
+    | inr way ↦
+        elim way.if-contains_point.branch [
+          inl w ↦
+            let r = w.remove_first_recursive.ensures.missing (sym w.value-is ∙ sym way.value-is ∙ gone) in
+            ( rw (known.end-child, way.child-is, r.0, way.in-Parent.is) refl
+            , rw way.in-Parent.is r.1 )
+        | inr w ↦
+            let g : Good (parent way.fields_of-data.envelope (make way.fields_of-data.children)) =
+                rw (way.in-Parent.is, way.fields_of-data.is) at known.requires in
+            let out : inside way.fields_of-data.envelope known.args.t.now ≡ false =
+                sym way.contains_point.ensures.value ∙ w.if-contains_point.is in
+            ( rw (known.end-child, way.child-is, w.end-data, way.in-Parent.is) refl
+            , rw (way.in-Parent.is, way.fields_of-data.is) (not_at way.fields_of-data.envelope (points way.fields_of-data.children) known.args.t.now g.0 out) ) ] ]
+
+-- Taken off: the child, if spent, by `swap_remove`, and otherwise kept with what is left under it.
+pub remove_first_recursive-returns-in-Some-clause-found : needs.remove_first_recursive-returns-in-Some-clause-found-goal
+remove_first_recursive-returns-in-Some-clause-found known p hit =
+    let inv = known.loop-index.invariant in
+    let c = known.fields_of-node-2.children in
+    let i = known.loop-index.index in
+    let n = known.element-value.value in
+    let n' = known.borrow-remove_from_child.new in
+    let q = known.in-Some.field-0 in
+    let at : get_elem? c i ≡ some n = ap (λ l. get_elem? l i) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    let changed : known.borrow-deref_mut.new ≡ set c i n' =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l i n') known.deref_mut.ensures.before in
+    let lt : i < length c = omega only (known.loop-index-test.is, known.len.ensures.value) in
+    let r = known.remove_from_child.ensures.found q known.in-Some.is in
+    let qp : q ≡ p = some_inj.0 hit in
+    let ev2 : known.element-value-2.value ≡ n' =
+        some_inj.0 (sym known.element-value-2.is ∙ ap (λ l. get_elem? l i) (known.deref.ensures.value ∙ changed) ∙ at_set_same c i n' lt) in
+    let spentv : known.is_spent.result ≡ spent n' = known.is_spent.ensures.value ∙ ap spent ev2 in
+    let perm : Permᴰ (points c) (q ∷ points known.fields_of-node-3.children) =
+        elim known.if-is_spent.branch [
+          inl w ↦
+            let c3 : known.fields_of-node-3.children ≡ w.borrow-swap_remove.new =
+                ap (λ x. x.0) (sym known.fields_of-node-3.is ∙ w.node-is) in
+            let r0 : w.swap_remove.result ≡ n' = some_inj.0 (sym w.swap_remove.ensures.value ∙ rw changed (at_set_same c i n' lt)) in
+            let rest : known.fields_of-node-3.children ≡ swap_remove (set c i n') i n' =
+                c3 ∙ w.swap_remove.ensures.rest ∙ rw (changed, r0) refl in
+            let gone : after n' ≡ [] = spent_after n' (sym spentv ∙ w.if-is_spent.is) in
+            let X = points (swap_remove (set c i n') i n') in
+            let front : Permᴰ (leaves n ++ X) (q ∷ X) = rw gone at (Permᴰ.append_right X r.1) in
+            rw rest (Permᴰ.trans (swap_points c i n n' at) front)
+        | inr w ↦
+            let c3 : known.fields_of-node-3.children ≡ set c i n' =
+                ap (λ x. x.0) (sym known.fields_of-node-3.is ∙ w.node-is) ∙ changed in
+            let kept : after n' ≡ leaves n' = kept_after n' (sym spentv ∙ w.if-is_spent.is) in
+            let r1 : Permᴰ (leaves n) (q ∷ leaves n') = rw kept at r.1 in
+            let P : Permᴰ (leaves n ++ []) (leaves n' ++ q ∷ []) =
+                Permᴰ.trans (Permᴰ.append-nil (leaves n)) (Permᴰ.trans r1 (Permᴰ.append_comm (q ∷ []) (leaves n'))) in
+            let S = set_perm c i n n' [] (q ∷ []) at P in
+            rw c3 (Permᴰ.trans (Permᴰ.symm (Permᴰ.append-nil (points c)))
+              (Permᴰ.trans S (Permᴰ.append_comm (points (set c i n')) (q ∷ [])))) ] in
+    rw (sym inv.0, known.fields_of-node-2.is, known.end-node, ← qp) (r.0, perm)
+
+pub remove_first_recursive-returns-in-Some-clause-sound : needs.remove_first_recursive-returns-in-Some-clause-sound-goal
+remove_first_recursive-returns-in-Some-clause-sound known =
+    let inv = known.loop-index.invariant in
+    let c = known.fields_of-node-2.children in
+    let i = known.loop-index.index in
+    let n' = known.borrow-remove_from_child.new in
+    let s = rw (sym inv.0, known.fields_of-node-2.is) at known.requires in
+    let changed : known.borrow-deref_mut.new ≡ set c i n' =
+        sym known.deref_mut.ensures.after ∙ known.end-value ∙ ap (λ l. set l i n') known.deref_mut.ensures.before in
+    let lt : i < length c = omega only (known.loop-index-test.is, known.len.ensures.value) in
+    let gn' : Good n' = known.remove_from_child.ensures.good in
+    let gset : GoodKids (make (set c i n')) = good_set c i n' s.1 gn' in
+    let g3 : GoodKids (make known.fields_of-node-3.children) =
+        elim known.if-is_spent.branch [
+          inl w ↦
+            let c3 : known.fields_of-node-3.children ≡ w.borrow-swap_remove.new =
+                ap (λ x. x.0) (sym known.fields_of-node-3.is ∙ w.node-is) in
+            let r0 : w.swap_remove.result ≡ n' = some_inj.0 (sym w.swap_remove.ensures.value ∙ rw changed (at_set_same c i n' lt)) in
+            rw (c3, w.swap_remove.ensures.rest, changed, r0) (good_swap (set c i n') i n' gset gn')
+        | inr w ↦ rw (ap (λ x. x.0) (sym known.fields_of-node-3.is ∙ w.node-is) ∙ changed) gset ] in
+    rw known.end-node (known.envelope_for_children-envelope.ensures.value g3, g3)
+
+pub impl-RTree-remove-returns-then-not-contains_point-clause-missing :
+    needs.impl-RTree-remove-returns-then-not-contains_point-clause-missing-goal
+impl-RTree-remove-returns-then-not-contains_point-clause-missing known _ =
+    let ch = known.fields_of-self-root.children in
+    ( known.end-self
+    , elim known.after-if-is_empty-2.branch [
+        inl w ↦
+          let none_left : length ch ≡ 0 = grind only (known.is_empty.ensures.value, w.if-is_empty.is) in
+          let empty : ch ≡ [] = (length-eq-zero_iff _).0 none_left in
+          rw (known.fields_of-self.is, known.fields_of-self-root.is, empty) refl
+      | inr w ↦
+          let out : inside known.fields_of-self-root.envelope known.args.t.now ≡ false =
+              sym w.contains_point.ensures.value ∙ w.if-not-contains_point.is in
+          let cover : Covers known.fields_of-self-root.envelope (points ch) =
+              subst (λ r. Covers r.1 (points r.0)) known.fields_of-self-root.is known.invariant_of-self.sound.0.0 in
+          rw (known.fields_of-self.is, known.fields_of-self-root.is)
+            (not_at known.fields_of-self-root.envelope (points ch) known.args.t.now cover out) ] )
+
+pub impl-RTree-remove-overflow_sub-size : needs.impl-RTree-remove-overflow_sub-size-goal
+impl-RTree-remove-overflow_sub-size known =
+    let r = known.remove_first_recursive.ensures.found known.in-Some.field-0 known.in-Some.is in
+    let len = permᴰ_length r.1 in
+    omega only (len, known.invariant_of-self.sound.1)
+
+pub impl-RTree-remove-invariant_of-self : needs.impl-RTree-remove-invariant_of-self-goal
+impl-RTree-remove-invariant_of-self known =
+    record { sound = ( known.remove_first_recursive.ensures.sound
+      , elim known.match-remove_first_recursive.branch [
+          inl way ↦
+            let r = known.remove_first_recursive.ensures.found way.in-Some.field-0 way.in-Some.is in
+            let len = permᴰ_length r.1 in
+            omega only (len, known.invariant_of-self.sound.1, way.self-size-is)
+        | inr way ↦
+            let miss = known.remove_first_recursive.ensures.missing way.in-None.is in
+            rw miss.0 (way.self-size-is ∙ known.invariant_of-self.sound.1) ] ) }

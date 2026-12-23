@@ -1,0 +1,34 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the searches need: a filter over joined lists, and a box that meets no point of the query.
+from RattleGenerated.Prelude use not, ◌&&◌, ◌||◌
+from Rattle.rstar.specs use Box, Covers, found, inside, keep, meets
+from RattleIntegers.Integer use ℤ
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub keep_append : (test : List ℤ → Bool) (xs ys : List (List ℤ)) → keep test (xs ++ ys) ≡ keep test xs ++ keep test ys
+keep_append _ [] _ = refl
+keep_append test (x ∷ xs) ys = grind (keep_append test xs ys)
+
+pub found_append : (test : List ℤ → Bool) (xs ys : List (List ℤ)) → found test (xs ++ ys) ≡ (found test xs || found test ys)
+found_append _ [] _ = refl
+found_append test (x ∷ xs) ys = grind (found_append test xs ys)
+
+-- A point in a box that misses the query box is not in it.
+outside : (e c : Box) (p : List ℤ) → inside c p ≡ true → meets e c ≡ false → inside e p ≡ false
+outside e c p within misses = grind
+
+pub pruned_keep : (e c : Box) (ps : List (List ℤ)) → Covers c ps → meets e c ≡ false → keep (inside e) ps ≡ []
+pruned_keep _ _ [] _ _ = refl
+pruned_keep e c (p ∷ ps) (cp, cs) misses = grind (outside e c p cp misses, pruned_keep e c ps cs misses)
+
+-- A point in a box that misses another box is not in the other.
+apart : (c s : Box) (p : List ℤ) → inside c p ≡ true → meets c s ≡ false → inside s p ≡ false
+apart c s p within misses = grind
+
+pub pruned_found : (c s : Box) (ps : List (List ℤ)) → Covers c ps → meets c s ≡ false → found (inside s) ps ≡ false
+pruned_found _ _ [] _ _ = refl
+pruned_found c s (p ∷ ps) (cp, cs) misses = grind (apart c s p cp misses, pruned_found c s ps cs misses)

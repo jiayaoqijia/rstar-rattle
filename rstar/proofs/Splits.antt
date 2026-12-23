@@ -1,0 +1,65 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `split` and `get_nodes_for_reinsertion` keep every point, and their boxes cover them.
+from RattleGenerated.Prelude use ThisTarget
+mod Splits {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Rattle.rstar.crate.proofs.Trees use good_halves, split_halves
+from Rattle.rstar.specs use GoodKids, make
+from std.List use Permᴰ
+use std.List.Permᴰ
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub split-returns : needs.split-returns-goal
+split-returns known =
+    let old0 : known.args.node.old.0 ≡ known.fields_of-node.children = ap (λ n. n.0) known.fields_of-node.is in
+    let new0 : known.args.node.new.0 ≡ known.borrow-split_off.new = ap (λ n. n.0) known.end-node in
+    rw (old0, new0)
+      (split_halves _ _ known.borrow-split_off.new known.split_off-off_split.result
+        (Permᴰ.trans known.get_split_axis-axis.ensures.value known.sort_envelopes.ensures.value)
+        known.split_off-off_split.ensures.value)
+
+pub split-returns-clause-sound : needs.split-returns-clause-sound-goal
+split-returns-clause-sound known g =
+    let old0 : known.args.node.old.0 ≡ known.fields_of-node.children = ap (λ n. n.0) known.fields_of-node.is in
+    let new0 : known.args.node.new.0 ≡ known.borrow-split_off.new = ap (λ n. n.0) known.end-node in
+    let new1 : known.args.node.new.1 ≡ known.envelope_for_children-envelope.result = ap (λ n. n.1) known.end-node in
+    let halves = good_halves _ _ _ _
+        (Permᴰ.trans known.get_split_axis-axis.ensures.value known.sort_envelopes.ensures.value)
+        known.split_off-off_split.ensures.value (subst (λ l. GoodKids (make l)) old0 g) in
+    rw (new0, new1)
+      ( (known.envelope_for_children-envelope.ensures.value halves.0, halves.0)
+      , (known.envelope_for_children-envelope-2.ensures.value halves.1, halves.1) )
+
+pub get_nodes_for_reinsertion-returns : needs.get_nodes_for_reinsertion-returns-goal
+get_nodes_for_reinsertion-returns known =
+    let old0 : known.args.node.old.0 ≡ known.fields_of-node.children = ap (λ n. n.0) known.fields_of-node.is in
+    let new0 : known.args.node.new.0 ≡ known.borrow-split_off.new = ap (λ n. n.0) known.end-node in
+    let moves : Permᴰ known.fields_of-node.children known.borrow-deref_mut.new =
+        rw (sym known.deref_mut.ensures.before, sym known.deref_mut.ensures.after) known.sort_unstable_by_key.ensures.moves in
+    rw (old0, new0) (split_halves _ _ known.borrow-split_off.new known.split_off-result.result moves known.split_off-result.ensures.value)
+
+pub get_nodes_for_reinsertion-returns-clause-sound : needs.get_nodes_for_reinsertion-returns-clause-sound-goal
+get_nodes_for_reinsertion-returns-clause-sound known g =
+    let old0 : known.args.node.old.0 ≡ known.fields_of-node.children = ap (λ n. n.0) known.fields_of-node.is in
+    let new0 : known.args.node.new.0 ≡ known.borrow-split_off.new = ap (λ n. n.0) known.end-node in
+    let new1 : known.args.node.new.1 ≡ known.envelope_for_children-envelope.result = ap (λ n. n.1) known.end-node in
+    let moves : Permᴰ known.fields_of-node.children known.borrow-deref_mut.new =
+        rw (sym known.deref_mut.ensures.before, sym known.deref_mut.ensures.after) known.sort_unstable_by_key.ensures.moves in
+    let halves = good_halves _ _ _ _ moves known.split_off-result.ensures.value (subst (λ l. GoodKids (make l)) old0 g) in
+    rw (new0, new1) ((known.envelope_for_children-envelope.ensures.value halves.0, halves.0), halves.1)
+
+pub resolve_overflow_without_reinsertion-returns : needs.resolve_overflow_without_reinsertion-returns-goal
+resolve_overflow_without_reinsertion-returns known =
+    elim known.if-len-gt6.branch [
+      inl way ↦ rw way.value-is way.split.ensures.value
+    | inr way ↦ rw (way.value-is, way.end-node) (Permᴰ.symm (Permᴰ.append-nil _)) ]
+
+pub resolve_overflow-returns : needs.resolve_overflow-returns-goal
+resolve_overflow-returns known =
+    elim known.if-len-gt6.branch [
+      inl way ↦ rw way.value-is way.get_nodes_for_reinsertion-nodes_for_reinsertion.ensures.value
+    | inr way ↦ rw (way.value-is, way.end-node) (Permᴰ.symm (Permᴰ.append-nil _)) ]

@@ -1,0 +1,93 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `forced_insertion`: the point goes down one path, and a split on the way back up is pushed.
+from RattleGenerated.Prelude use ThisTarget
+mod Descending {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rstar.crate.needs {𝓁} as needs
+from Rattle.rstar.crate.proofs.Trees use
+    descend_sound, descend_sound_split, good_at, push_points, set_perm, sound_push
+from Rattle.rstar.specs use Good, GoodOutcome, Grows, Sound, handed, leaves, points
+from native.List use get_elem?, set
+from std.List use Permᴰ, [], ◌++◌, ◌∷◌
+use std.List.Permᴰ
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub forced_insertion-returns-then-len-expand_index : needs.forced_insertion-returns-then-len-expand_index-goal
+forced_insertion-returns-then-len-expand_index known =
+    let pushed : points known.borrow-push.new ≡ points known.fields_of-node.children ++ leaves known.args.t =
+        ap points known.push.ensures.value ∙ push_points known.fields_of-node.children known.args.t in
+    rw (known.fields_of-node.is, known.end-node, ← pushed) known.resolve_overflow_without_reinsertion.ensures.value
+
+pub forced_insertion-returns-then-len-expand_index-clause-sound : needs.forced_insertion-returns-then-len-expand_index-clause-sound-goal
+forced_insertion-returns-then-len-expand_index-clause-sound known s gt =
+    let s0 : Sound known.fields_of-node.envelope known.fields_of-node.children =
+        subst (λ p. Sound p.1 p.0) known.fields_of-node.is s in
+    let grow : Grows known.fields_of-node.envelope (_) known.merged-envelope.result =
+        subst (λ b. Grows known.fields_of-node.envelope b known.merged-envelope.result) known.envelope_of.ensures.value
+          known.merged-envelope.ensures.value in
+    let s1 = sound_push _ _ known.fields_of-node.children known.args.t s0 gt grow in
+    rw known.end-node
+      (known.resolve_overflow_without_reinsertion.ensures.sound
+        (subst (λ l. Sound known.merged-envelope.result l) (sym known.push.ensures.value) s1))
+
+pub forced_insertion-returns : needs.forced_insertion-returns-goal
+forced_insertion-returns known =
+    let c = known.fields_of-node.children in
+    let i = known.choose_subtree-expand_index.result in
+    let n' = known.borrow-deref_mut-2.new in
+    let at : get_elem? c i ≡ _ =
+        ap (λ l. get_elem? l i) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    let changed : known.borrow-deref_mut.new ≡ set c i n' =
+        sym known.deref_mut.ensures.after ∙ known.end-value-2 ∙ ap (λ l. set l i n') known.deref_mut.ensures.before in
+    let rec : Permᴰ (leaves known.element-value.value ++ leaves known.args.t)
+            (leaves n' ++ handed known.forced_insertion.result) =
+        rw (known.in-Parent.is, known.end-value) known.forced_insertion.ensures.value in
+    let p = set_perm c i _ n' (leaves known.args.t) (handed known.forced_insertion.result) at rec in
+    rw (known.fields_of-node.is, known.end-node)
+      (elim known.match-forced_insertion.branch [
+        inl way ↦
+          let ps : Permᴰ (points c ++ leaves known.args.t) (points (set c i n') ++ leaves way.in-Split.field-0) =
+              subst (λ r. Permᴰ (points c ++ leaves known.args.t) (points (set c i n') ++ handed r)) way.in-Split.is p in
+          let pushed : points way.borrow-push-in-Split.new ≡ points (set c i n') ++ leaves way.in-Split.field-0 =
+              ap points (way.push-in-Split.ensures.value ∙ ap (λ l. l ++ way.in-Split.field-0 ∷ []) changed) ∙ push_points (set c i n') way.in-Split.field-0 in
+          rw (way.node-is, way.value-is)
+            (Permᴰ.trans ps (rw (← pushed) way.resolve_overflow_without_reinsertion-in-Split.ensures.value))
+      | inr way ↦ rw (way.node-is, way.value-is, changed) p ])
+
+pub forced_insertion-returns-clause-sound : needs.forced_insertion-returns-clause-sound-goal
+forced_insertion-returns-clause-sound known s gt =
+    let c = known.fields_of-node.children in
+    let e = known.fields_of-node.envelope in
+    let m = known.merged-envelope.result in
+    let i = known.choose_subtree-expand_index.result in
+    let n' = known.borrow-deref_mut-2.new in
+    let s0 : Sound e c = subst (λ p. Sound p.1 p.0) known.fields_of-node.is s in
+    let grow : Grows e (_) m =
+        subst (λ b. Grows e b m) known.envelope_of.ensures.value known.merged-envelope.ensures.value in
+    let at : get_elem? c i ≡ _ =
+        ap (λ l. get_elem? l i) (sym known.deref_mut.ensures.before) ∙ known.element-value.is in
+    let changed : known.borrow-deref_mut.new ≡ set c i n' =
+        sym known.deref_mut.ensures.after ∙ known.end-value-2 ∙ ap (λ l. set l i n') known.deref_mut.ensures.before in
+    let rec : Permᴰ (leaves known.element-value.value ++ leaves known.args.t)
+            (leaves n' ++ handed known.forced_insertion.result) =
+        rw (known.in-Parent.is, known.end-value) known.forced_insertion.ensures.value in
+    let p = set_perm c i _ n' (leaves known.args.t) (handed known.forced_insertion.result) at rec in
+    let gn : Good known.element-value.value = good_at c i _ s0.1 at in
+    let inner = known.forced_insertion.ensures.sound (subst Good known.in-Parent.is gn) gt in
+    let gn' : Good n' = rw known.end-value inner.0 in
+    rw known.end-node
+      (elim known.match-forced_insertion.branch [
+        inl way ↦
+          let gs : Good way.in-Split.field-0 = subst GoodOutcome way.in-Split.is inner.1 in
+          let ps : Permᴰ (points c ++ leaves known.args.t) (points (set c i n') ++ leaves way.in-Split.field-0) =
+              subst (λ r. Permᴰ (points c ++ leaves known.args.t) (points (set c i n') ++ handed r)) way.in-Split.is p in
+          let whole = descend_sound_split e m c i n' known.args.t way.in-Split.field-0 s0 gt grow ps gn' gs in
+          rw (way.node-is, way.value-is)
+            (way.resolve_overflow_without_reinsertion-in-Split.ensures.sound
+              (rw (way.push-in-Split.ensures.value, changed) whole))
+      | inr way ↦
+          rw (way.node-is, way.value-is)
+            (rw changed (descend_sound e m c i n' known.args.t _ s0 gt grow p gn'), inner.1) ])

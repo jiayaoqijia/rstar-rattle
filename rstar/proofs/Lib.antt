@@ -1,0 +1,22 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+pub mod Trees
+pub mod Boxes
+pub mod Splitting
+pub mod Splits
+pub mod Descending
+pub mod Reinserting
+pub mod Inserting
+pub mod Queries
+pub mod Searching
+pub mod Nearest
+pub mod Heaps
+pub mod Removing
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

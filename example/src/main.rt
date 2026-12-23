@@ -1,0 +1,53 @@
+// Copyright 2026 The rstar-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keeps the places of a city's shops in an R*-tree, and finds those that a map shows.
+
+ghost { from Rattle.rstar.specs use corners, inside, keep };
+ghost { from std.List use Mem };
+
+use rstar::{RTree, AABB};
+
+/// How many shops the map window shows, its edges included.
+pub fn shown(shops: &RTree, window: AABB) -> usize
+    ensures { result ≡ length (keep (inside window) shops.now) }
+{
+    shops.locate_in_envelope(window).len()
+}
+
+/// The shops in the window between two corners, given in any order, its edges included.
+pub fn in_window(shops: &RTree, a: [i32; 2], b: [i32; 2]) -> Vec<[i32; 2]>
+    ensures { result ≡ keep (inside (corners a b)) shops.now }
+{
+    shops.locate_in_envelope(AABB::from_corners(a, b))
+}
+
+/// The shop nearest to `me`: one of the city's shops, and there is one if the city has any.
+pub fn closest(shops: &RTree, me: [i32; 2]) -> Option<[i32; 2]>
+    ensures some { (p : List ℤ) → result ≡ Some p → Mem p shops.now }
+    ensures none { result ≡ None → shops.now ≡ [] }
+{
+    shops.nearest_neighbor(me)
+}
+
+#[unconfined]
+fn main() {
+    let mut shops = RTree::new();
+    let places = [[3, 4], [10, 2], [-5, 7], [8, 8], [0, 0], [12, -3], [4, 4], [-1, -9]];
+    for place in places {
+        shops.insert(place);
+    }
+    assert!(shops.size() == 8);
+
+    // The map shows the square from (0, 0) to (10, 10).
+    let window = AABB::from_corners([0, 0], [10, 10]);
+    let seen = shops.locate_in_envelope(window);
+    assert!(shown(&shops, window) == 5);
+
+    assert!(shops.contains(&[12, -3]) && !shops.contains(&[12, 3]));
+    assert!(closest(&shops, [9, 9]) == Some([8, 8]));
+    assert!(in_window(&shops, [10, 10], [0, 0]).len() == 5);
+
+    println!("{} shops, {} on the map: {:?}, nearest to (9, 9): {:?}", shops.size(), shown(&shops, window), seen,
+        closest(&shops, [9, 9]));
+}

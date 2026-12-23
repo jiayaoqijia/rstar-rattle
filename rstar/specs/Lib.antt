@@ -1,0 +1,8 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+pub mod Tree
+
+pub from Tree use *
+pub use Rattle.core.specs.Numbers.Int as int
+pub use Rattle.core.specs.Traits.Cmp as cmp

@@ -1,0 +1,12 @@
+{
+  "name": "rstar-rattle",
+  "version": "0.1.0",
+  "description": "Use rstar-rattle, a proved R*-tree of points for Rattle: insert, remove, box searches, point lookups and nearest neighbours, whose answers are proved to be exactly the points that the contracts say.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/rstar-rattle",
+  "repository": "https://github.com/jiayaoqijia/rstar-rattle"
+}

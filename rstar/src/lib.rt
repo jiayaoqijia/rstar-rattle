@@ -1,0 +1,865 @@
+// Copyright 2026 The rstar-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! An R*-tree of points in the plane, as in the Rust crate rstar: nodes of 3 to 6 children with a box that covers
+//! them, the R* way of choosing where a point goes, forced reinsertion, and the R* split.
+
+#![targets("x86_64-linux")]
+
+use std::collections::BinaryHeap;
+use std::marker::Model;
+
+ghost { from std.List use Mem, Perm, Permᴰ };
+ghost { from native.List use get_elem? };
+
+/// The fewest children a node keeps, the most it may have, and how many an overfull node gives up to be inserted
+/// again: the crate's `DefaultParams`.
+const MIN_SIZE: usize = 3;
+const MAX_SIZE: usize = 6;
+const REINSERTION_COUNT: usize = 2;
+
+/// An axis-aligned box, by its lower and its upper corner.
+#[derive(Clone, Copy)]
+pub struct AABB {
+    lx: i32,
+    ly: i32,
+    ux: i32,
+    uy: i32,
+}
+
+impl Model for AABB {
+    ghost Value = { specs.Box };
+    ghost AABB = { λ lx ly ux uy. specs.box lx ly ux uy };
+}
+
+fn least(a: i32, b: i32) -> i32
+    ensures { result ≡ cond (specs.int.is_below b a) b a }
+{
+    if b < a { b } else { a }
+}
+
+fn greatest(a: i32, b: i32) -> i32
+    ensures { result ≡ cond (specs.int.is_below a b) b a }
+{
+    if a < b { b } else { a }
+}
+
+impl AABB {
+    /// The box of one point.
+    pub fn from_point(p: [i32; 2]) -> AABB
+        ensures { result ≡ specs.box (specs.px p) (specs.py p) (specs.px p) (specs.py p) }
+    {
+        AABB { lx: p[0], ly: p[1], ux: p[0], uy: p[1] }
+    }
+
+    /// The smallest box with both points, of their lesser and their greater coordinates.
+    pub fn from_corners(p1: [i32; 2], p2: [i32; 2]) -> AABB
+        ensures { result ≡ specs.corners p1 p2 }
+    {
+        AABB { lx: least(p1[0], p2[0]), ly: least(p1[1], p2[1]), ux: greatest(p1[0], p2[0]), uy: greatest(p1[1], p2[1]) }
+    }
+
+    /// The lower corner.
+    pub fn lower(&self) -> [i32; 2]
+        ensures { result ≡ self.now.lx ∷ self.now.ly ∷ [] }
+    {
+        [self.lx, self.ly]
+    }
+
+    /// The upper corner.
+    pub fn upper(&self) -> [i32; 2]
+        ensures { result ≡ self.now.ux ∷ self.now.uy ∷ [] }
+    {
+        [self.ux, self.uy]
+    }
+
+    /// Whether the box holds the point, its edges included.
+    pub fn contains_point(&self, p: &[i32; 2]) -> bool
+        ensures { result ≡ specs.inside self.now p.now }
+    {
+        !(p[0] < self.lx) && !(self.ux < p[0]) && !(p[1] < self.ly) && !(self.uy < p[1])
+    }
+
+    /// Whether the two boxes have a point in common.
+    pub fn intersects(&self, other: &AABB) -> bool
+        ensures { result ≡ specs.meets self.now other.now }
+    {
+        !(other.ux < self.lx) && !(self.ux < other.lx) && !(other.uy < self.ly) && !(self.uy < other.ly)
+    }
+
+    fn contains_envelope(&self, other: &AABB) -> bool {
+        !(other.lx < self.lx) && !(self.ux < other.ux) && !(other.ly < self.ly) && !(self.uy < other.uy)
+    }
+
+    fn merged(&self, other: &AABB) -> AABB
+        ensures { specs.Grows self.now other.now result }
+    {
+        AABB {
+            lx: least(self.lx, other.lx),
+            ly: least(self.ly, other.ly),
+            ux: greatest(self.ux, other.ux),
+            uy: greatest(self.uy, other.uy),
+        }
+    }
+
+    // The measures below only choose among children. They compute in `i32` and wrap, which can make the tree slower
+    // but not wrong.
+
+    fn area(&self) -> i32 {
+        let w = self.ux.wrapping_sub(self.lx);
+        let h = self.uy.wrapping_sub(self.ly);
+        let w = if w < 0 { 0 } else { w };
+        let h = if h < 0 { 0 } else { h };
+        h.wrapping_mul(w)
+    }
+
+    fn intersection_area(&self, other: &AABB) -> i32 {
+        let inner = AABB {
+            lx: greatest(self.lx, other.lx),
+            ly: greatest(self.ly, other.ly),
+            ux: least(self.ux, other.ux),
+            uy: least(self.uy, other.uy),
+        };
+        inner.area()
+    }
+
+    fn perimeter_value(&self) -> i32 {
+        let w = self.ux.wrapping_sub(self.lx);
+        let h = self.uy.wrapping_sub(self.ly);
+        let w = if w < 0 { 0 } else { w };
+        let h = if h < 0 { 0 } else { h };
+        w.wrapping_add(h)
+    }
+
+    fn center_distance_2(&self, other: &AABB) -> i32 {
+        let dx = (self.lx.wrapping_add(self.ux) / 2).wrapping_sub(other.lx.wrapping_add(other.ux) / 2);
+        let dy = (self.ly.wrapping_add(self.uy) / 2).wrapping_sub(other.ly.wrapping_add(other.uy) / 2);
+        dx.wrapping_mul(dx).wrapping_add(dy.wrapping_mul(dy))
+    }
+}
+
+fn empty_box() -> AABB {
+    AABB { lx: i32::MAX, ly: i32::MAX, ux: i32::MIN, uy: i32::MIN }
+}
+
+/// Whether the first triple comes before the second, by its first part, then its second, then its third.
+fn below3(a: (i32, i32, i32), b: (i32, i32, i32)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && (a.1 < b.1 || (a.1 == b.1 && a.2 < b.2)))
+}
+
+fn below2(a: (i32, i32), b: (i32, i32)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+/// A node: a point, or a parent with its children and a box that covers them.
+#[derive(Drop)]
+enum RTreeNode {
+    Leaf([i32; 2]),
+    Parent(ParentNode),
+}
+
+impl Model for RTreeNode {
+    ghost Value = { specs.Node };
+    ghost Leaf = { λ p. specs.leaf p };
+    ghost Parent = { λ node. specs.parent node.1 (specs.make node.0) };
+}
+
+#[derive(Drop)]
+struct ParentNode {
+    children: Vec<RTreeNode>,
+    envelope: AABB,
+}
+
+impl Model for ParentNode {
+    ghost Value = { List specs.Node × specs.Box };
+    ghost ParentNode = { λ children envelope. (children, envelope) };
+    ghost any = { ([], specs.box (pos 0) (pos 0) (pos 0) (pos 0)) };
+}
+
+fn envelope_of(node: &RTreeNode) -> AABB
+    ensures { result ≡ specs.envelope_of node.now }
+{
+    match node {
+        RTreeNode::Leaf(p) => AABB::from_point(*p),
+        RTreeNode::Parent(data) => data.envelope,
+    }
+}
+
+fn is_leaf(node: &RTreeNode) -> bool {
+    match node {
+        RTreeNode::Leaf(_) => true,
+        RTreeNode::Parent(_) => false,
+    }
+}
+
+/// The box of all the children.
+fn envelope_for_children(children: &Vec<RTreeNode>) -> AABB
+    ensures { specs.GoodKids (specs.make children.now) → specs.Covers result (specs.points children.now) }
+{
+    let mut envelope = empty_box();
+    let mut i = 0;
+    while i < children.len() {
+        envelope = envelope.merged(&envelope_of(&children[i]));
+        i += 1;
+    }
+    envelope
+}
+
+/// The children from `at` on, taken off the end of the list, in their order.
+fn split_off(children: &mut Vec<RTreeNode>, at: usize) -> Vec<RTreeNode>
+    requires { at ≤ length children.old }
+    ensures { children.new ++ result ≡ children.old }
+    ensures kept { children.new ≡ take at children.old }
+{
+    let mut tail = Vec::new();
+    while at < children.len() {
+        match children.pop() {
+            Some(node) => tail.push(node),
+            None => {}
+        }
+    }
+    tail.reverse();
+    tail
+}
+
+fn lower_x(node: &RTreeNode) -> i32 {
+    envelope_of(node).lx
+}
+
+fn lower_y(node: &RTreeNode) -> i32 {
+    envelope_of(node).ly
+}
+
+/// Sorts the children by the lower edge of their boxes along the axis, as the crate's `sort_envelopes`.
+fn sort_envelopes(axis: usize, children: &mut Vec<RTreeNode>)
+    ensures { Permᴰ children.old children.new }
+    ensures size { length children.new ≡ length children.old }
+{
+    if axis == 0 {
+        children.sort_unstable_by_key(lower_x);
+    } else {
+        children.sort_unstable_by_key(lower_y);
+    }
+}
+
+#[derive(Drop)]
+enum InsertionResult {
+    Split(RTreeNode),
+    Reinsert(Vec<RTreeNode>, usize),
+    Complete,
+}
+
+impl Model for InsertionResult {
+    ghost Value = { specs.Outcome };
+    ghost Split = { λ node. specs.split node };
+    ghost Reinsert = { λ nodes height. specs.reinsert nodes height };
+    ghost Complete = { specs.complete };
+}
+
+/// The child to put the box into, or `usize::MAX` if the children are points.
+fn choose_subtree(node: &ParentNode, insertion_envelope: &AABB) -> usize
+    ensures { (result ≡ 18446744073709551615) ⊎ (result < length node.now.0) }
+{
+    let all_leaves = match node.children.first() {
+        Some(RTreeNode::Parent(data)) => match data.children.first() {
+            Some(first) => is_leaf(first),
+            None => true,
+        },
+        _ => return usize::MAX,
+    };
+
+    let mut inclusion_count: usize = 0;
+    let mut min_area = i32::MAX;
+    let mut min_index: usize = 0;
+    let mut index = 0;
+    while index < node.children.len() {
+        let envelope = envelope_of(&node.children[index]);
+        if envelope.contains_envelope(insertion_envelope) {
+            inclusion_count = inclusion_count.saturating_add(1);
+            let area = envelope.area();
+            if area < min_area {
+                min_area = area;
+                min_index = index;
+            }
+        }
+        index += 1;
+    }
+    if inclusion_count == 0 {
+        let mut min = (0, 0, 0);
+        let mut index1 = 0;
+        while index1 < node.children.len() {
+            let envelope = envelope_of(&node.children[index1]);
+            let new_envelope = envelope.merged(insertion_envelope);
+            let overlap_increase = if all_leaves {
+                let mut overlap: i32 = 0;
+                let mut new_overlap: i32 = 0;
+                let mut index2 = 0;
+                while index2 < node.children.len() {
+                    if index2 != index1 {
+                        let child_envelope = envelope_of(&node.children[index2]);
+                        overlap = overlap.wrapping_add(envelope.intersection_area(&child_envelope));
+                        new_overlap = new_overlap.wrapping_add(new_envelope.intersection_area(&child_envelope));
+                    }
+                    index2 += 1;
+                }
+                new_overlap.wrapping_sub(overlap)
+            } else {
+                0
+            };
+            let area = new_envelope.area();
+            let area_increase = area.wrapping_sub(envelope.area());
+            let new_min = (overlap_increase, area_increase, area);
+            if below3(new_min, min) || index1 == 0 {
+                min = new_min;
+                min_index = index1;
+            }
+            index1 += 1;
+        }
+    }
+    min_index
+}
+
+/// The axis whose best split has the least perimeter, as the crate's `get_split_axis`.
+fn get_split_axis(children: &mut Vec<RTreeNode>) -> usize
+    requires { 6 < length children.old }
+    ensures { Permᴰ children.old children.new }
+    ensures size { length children.new ≡ length children.old }
+{
+    let mut best_goodness = i32::MAX;
+    let mut best_axis: usize = 0;
+    let until = children.len() - MIN_SIZE + 1;
+    let mut axis: usize = 0;
+    while axis < 2 {
+        sort_envelopes(axis, children);
+        let mut first_envelope = empty_box();
+        let mut second_envelope = empty_box();
+        let mut i = 0;
+        while i < MIN_SIZE {
+            first_envelope = first_envelope.merged(&envelope_of(&children[i]));
+            i += 1;
+        }
+        let mut j = until;
+        while j < children.len() {
+            second_envelope = second_envelope.merged(&envelope_of(&children[j]));
+            j += 1;
+        }
+        let mut k = MIN_SIZE;
+        while k < until {
+            let mut first_modified = first_envelope;
+            let mut second_modified = second_envelope;
+            let mut l = 0;
+            while l < k {
+                first_modified = first_modified.merged(&envelope_of(&children[l]));
+                l += 1;
+            }
+            let mut r = k;
+            while r < children.len() {
+                second_modified = second_modified.merged(&envelope_of(&children[r]));
+                r += 1;
+            }
+            let perimeter_value = first_modified.perimeter_value().wrapping_add(second_modified.perimeter_value());
+            if best_goodness > perimeter_value {
+                best_axis = axis;
+                best_goodness = perimeter_value;
+            }
+            k += 1;
+        }
+        axis += 1;
+    }
+    best_axis
+}
+
+/// The index that splits sorted children with the least overlap, then the least area, as the crate's `split`.
+fn best_split_index(children: &Vec<RTreeNode>) -> usize
+    requires { 6 < length children.now }
+    ensures { result ≤ length children.now }
+{
+    let mut best = (0, 0);
+    let mut best_index = MIN_SIZE;
+    let mut k = MIN_SIZE;
+    while k <= children.len() - MIN_SIZE {
+        let mut first_envelope = envelope_of(&children[k - 1]);
+        let mut second_envelope = envelope_of(&children[k]);
+        let mut l = 0;
+        while l < k {
+            first_envelope = first_envelope.merged(&envelope_of(&children[l]));
+            l += 1;
+        }
+        let mut r = k;
+        while r < children.len() {
+            second_envelope = second_envelope.merged(&envelope_of(&children[r]));
+            r += 1;
+        }
+        let overlap_value = first_envelope.intersection_area(&second_envelope);
+        let area_value = first_envelope.area().wrapping_add(second_envelope.area());
+        let new_best = (overlap_value, area_value);
+        if below2(new_best, best) || k == MIN_SIZE {
+            best = new_best;
+            best_index = k;
+        }
+        k += 1;
+    }
+    best_index
+}
+
+/// Splits an overfull node in two along the best axis, and gives back the second half, as the crate's `split`.
+fn split(node: &mut ParentNode) -> RTreeNode
+    requires { 6 < length node.old.0 }
+    ensures { Permᴰ (specs.points node.old.0) (specs.points node.new.0 ++ specs.leaves result) }
+    ensures sound { specs.GoodKids (specs.make node.old.0) → specs.Sound node.new.1 node.new.0 × specs.Good result }
+{
+    let axis = get_split_axis(&mut node.children);
+    sort_envelopes(axis, &mut node.children);
+    let best_index = best_split_index(&node.children);
+    let off_split = split_off(&mut node.children, best_index);
+    node.envelope = envelope_for_children(&node.children);
+    let envelope = envelope_for_children(&off_split);
+    RTreeNode::Parent(ParentNode { children: off_split, envelope })
+}
+
+/// Takes the children whose centres are farthest from the node's out, to be inserted again.
+fn get_nodes_for_reinsertion(node: &mut ParentNode) -> Vec<RTreeNode>
+    requires { 6 < length node.old.0 }
+    ensures { Permᴰ (specs.points node.old.0) (specs.points node.new.0 ++ specs.points result) }
+    ensures sound {
+        specs.GoodKids (specs.make node.old.0) → specs.Sound node.new.1 node.new.0 × specs.GoodKids (specs.make result)
+    }
+{
+    let center = node.envelope;
+    node.children.sort_unstable_by_key(move |child: &RTreeNode| envelope_of(child).center_distance_2(&center));
+    let num_children = node.children.len();
+    let result = split_off(&mut node.children, num_children - REINSERTION_COUNT);
+    node.envelope = envelope_for_children(&node.children);
+    result
+}
+
+fn resolve_overflow_without_reinsertion(node: &mut ParentNode) -> InsertionResult
+    ensures { Permᴰ (specs.points node.old.0) (specs.points node.new.0 ++ specs.handed result) }
+    ensures sound {
+        specs.Sound node.old.1 node.old.0 → specs.Sound node.new.1 node.new.0 × specs.GoodOutcome result
+    }
+    ensures never { (nodes : _) (height : ℕ) → result ≢ specs.reinsert nodes height }
+{
+    if node.children.len() > MAX_SIZE {
+        InsertionResult::Split(split(node))
+    } else {
+        InsertionResult::Complete
+    }
+}
+
+fn resolve_overflow(node: &mut ParentNode, current_depth: usize) -> InsertionResult
+    ensures { Permᴰ (specs.points node.old.0) (specs.points node.new.0 ++ specs.handed result) }
+    ensures sound {
+        specs.Sound node.old.1 node.old.0 → specs.Sound node.new.1 node.new.0 × specs.GoodOutcome result
+    }
+{
+    if node.children.len() > MAX_SIZE {
+        let nodes_for_reinsertion = get_nodes_for_reinsertion(node);
+        InsertionResult::Reinsert(nodes_for_reinsertion, current_depth)
+    } else {
+        InsertionResult::Complete
+    }
+}
+
+/// Puts the node in at the height of `target_height` levels below this one, and splits nodes on the way back up.
+fn forced_insertion(node: &mut ParentNode, t: RTreeNode, target_height: usize) -> InsertionResult
+    ensures { Permᴰ (specs.points node.old.0 ++ specs.leaves t) (specs.points node.new.0 ++ specs.handed result) }
+    ensures sound {
+        specs.Sound node.old.1 node.old.0 → specs.Good t → specs.Sound node.new.1 node.new.0 × specs.GoodOutcome result
+    }
+    ensures never { (nodes : _) (height : ℕ) → result ≢ specs.reinsert nodes height }
+{
+    node.envelope = node.envelope.merged(&envelope_of(&t));
+    let expand_index = choose_subtree(node, &envelope_of(&t));
+
+    if target_height == 0 || node.children.len() < expand_index {
+        node.children.push(t);
+        return resolve_overflow_without_reinsertion(node);
+    }
+
+    match &mut node.children[expand_index] {
+        RTreeNode::Parent(follow) => match forced_insertion(follow, t, target_height - 1) {
+            InsertionResult::Split(child) => {
+                node.children.push(child);
+                resolve_overflow_without_reinsertion(node)
+            }
+            other => other,
+        },
+        RTreeNode::Leaf(_) => unreachable!("This is a bug in rstar."),
+    }
+}
+
+/// Puts the node in below this one, the R* way: an overfull node first gives up some children to be inserted again.
+fn recursive_insert(node: &mut ParentNode, t: RTreeNode, current_height: usize) -> InsertionResult
+    ensures { Permᴰ (specs.points node.old.0 ++ specs.leaves t) (specs.points node.new.0 ++ specs.handed result) }
+    ensures sound {
+        specs.Sound node.old.1 node.old.0 → specs.Good t → specs.Sound node.new.1 node.new.0 × specs.GoodOutcome result
+    }
+{
+    node.envelope = node.envelope.merged(&envelope_of(&t));
+    let expand_index = choose_subtree(node, &envelope_of(&t));
+
+    if node.children.len() < expand_index {
+        node.children.push(t);
+        return resolve_overflow(node, current_height);
+    }
+
+    let expand = match &mut node.children[expand_index] {
+        RTreeNode::Parent(follow) => recursive_insert(follow, t, current_height.wrapping_add(1)),
+        RTreeNode::Leaf(_) => panic!("This is a bug in rstar."),
+    };
+
+    match expand {
+        InsertionResult::Split(child) => {
+            node.children.push(child);
+            resolve_overflow(node, current_height)
+        }
+        InsertionResult::Reinsert(a, b) => {
+            node.envelope = envelope_for_children(&node.children);
+            InsertionResult::Reinsert(a, b)
+        }
+        InsertionResult::Complete => InsertionResult::Complete,
+    }
+}
+
+/// Adds the points of the node inside the box, in the order of the tree, as the crate's `locate_in_envelope`.
+fn locate_node(node: &ParentNode, envelope: &AABB, found: &mut Vec<[i32; 2]>)
+    requires { specs.GoodKids (specs.make node.now.0) }
+    ensures { found.new ≡ found.old ++ specs.keep (specs.inside envelope.now) (specs.points node.now.0) }
+{
+    for child in &node.children {
+        match child {
+            RTreeNode::Leaf(p) => {
+                if envelope.contains_point(p) {
+                    found.push(*p);
+                }
+            }
+            RTreeNode::Parent(data) => {
+                if envelope.intersects(&data.envelope) {
+                    locate_node(data, envelope, found);
+                }
+            }
+        }
+    }
+}
+
+/// Whether a point of the node is in the box of the point `spot`, as the crate's `locate_at_point`.
+fn contains_node(node: &ParentNode, spot: &AABB) -> bool
+    requires { specs.GoodKids (specs.make node.now.0) }
+    ensures { result ≡ specs.found (specs.inside spot.now) (specs.points node.now.0) }
+{
+    for child in &node.children {
+        match child {
+            RTreeNode::Leaf(p) => {
+                if spot.contains_point(p) {
+                    return true;
+                }
+            }
+            RTreeNode::Parent(data) => {
+                if data.envelope.intersects(spot) && contains_node(data, spot) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// The squared distance between two points, exactly: it needs 65 bits.
+/// Whether a child goes once a point is removed from it: a leaf, or a parent left without children.
+fn is_spent(node: &RTreeNode) -> bool
+    ensures { result ≡ specs.spent node.now }
+{
+    match node {
+        RTreeNode::Leaf(_) => true,
+        RTreeNode::Parent(data) => data.children.is_empty(),
+    }
+}
+
+/// Takes the first point equal to `t` from one child: a leaf gives its point and is left to its parent to take off,
+/// and a parent whose box holds `t` is searched.
+fn remove_from_child(child: &mut RTreeNode, t: &[i32; 2]) -> Option<[i32; 2]>
+    requires { specs.Good child.old }
+    ensures found { (p : List ℤ) → result ≡ Some p → (p ≡ t.now) × Permᴰ (specs.leaves child.old) (p ∷ specs.after child.new) }
+    ensures missing {
+        result ≡ None → (child.new ≡ child.old) × (specs.found (specs.inside (specs.spot t.now)) (specs.leaves child.old) ≡ false)
+    }
+    ensures good { specs.Good child.new }
+{
+    match child {
+        RTreeNode::Leaf(leaf) => {
+            if leaf[0] == t[0] && leaf[1] == t[1] {
+                Some(*leaf)
+            } else {
+                None
+            }
+        }
+        RTreeNode::Parent(data) => {
+            if data.envelope.contains_point(t) {
+                remove_first_recursive(data, t)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// Takes the first point equal to `t` off the node, depth first, as the crate's `remove_first_recursive`: it goes
+/// only into children whose box holds `t`, takes off a child that is left without children, and computes the box
+/// again on the way back.
+fn remove_first_recursive(node: &mut ParentNode, t: &[i32; 2]) -> Option<[i32; 2]>
+    requires { specs.Sound node.old.1 node.old.0 }
+    ensures found { (p : List ℤ) → result ≡ Some p → (p ≡ t.now) × Permᴰ (specs.points node.old.0) (p ∷ specs.points node.new.0) }
+    ensures missing {
+        result ≡ None → (node.new ≡ node.old) × (specs.found (specs.inside (specs.spot t.now)) (specs.points node.old.0) ≡ false)
+    }
+    ensures sound { specs.Sound node.new.1 node.new.0 }
+{
+    let mut index = 0;
+    while index < node.children.len() {
+        match remove_from_child(&mut node.children[index], t) {
+            Some(p) => {
+                if is_spent(&node.children[index]) {
+                    node.children.swap_remove(index);
+                }
+                node.envelope = envelope_for_children(&node.children);
+                return Some(p);
+            }
+            None => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn point_distance_2(a: &[i32; 2], b: &[i32; 2]) -> u128
+    ensures { result ≡ specs.distance_2 a.now b.now }
+{
+    let dx: u32 = a[0].abs_diff(b[0]);
+    let dy: u32 = a[1].abs_diff(b[1]);
+    let sx: u64 = (dx as u64) * (dx as u64);
+    let sy: u64 = (dy as u64) * (dy as u64);
+    sx as u128 + sy as u128
+}
+
+/// The value from `low` to `high` nearest to `v`.
+fn clamp(v: i32, low: i32, high: i32) -> i32
+    ensures { result ≡ specs.clamp v low high }
+{
+    if v < low {
+        low
+    } else if high < v {
+        high
+    } else {
+        v
+    }
+}
+
+/// The squared distance from the point to the nearest point of the box, as the crate's `AABB::distance_2`.
+fn box_distance_2(envelope: &AABB, q: &[i32; 2]) -> u128
+    ensures { result ≡ specs.box_distance_2 envelope.now q.now }
+{
+    let nearest = [clamp(q[0], envelope.lx, envelope.ux), clamp(q[1], envelope.ly, envelope.uy)];
+    point_distance_2(q, &nearest)
+}
+
+/// A node waiting in the search for the nearest point, at `index` of the nodes seen. The heap gives the one with the
+/// least distance first, as the crate's `RTreeNodeDistanceWrapper` does.
+#[derive(Clone, Copy)]
+struct Waiting {
+    distance: u128,
+    index: usize,
+}
+
+impl PartialEq for Waiting {
+    fn eq(&self, other: &Self) -> bool {
+        self.distance == other.distance
+    }
+}
+
+impl Eq for Waiting {}
+
+impl PartialOrd for Waiting {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Waiting {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.distance.cmp(&self.distance)
+    }
+}
+
+/// Puts the children of the node on the heap, each with the distance to its box, as the crate's `extend_heap`.
+fn extend_heap<'a>(nodes: &mut Vec<&'a RTreeNode>, heap: &mut BinaryHeap<Waiting>, node: &'a ParentNode, query: &[i32; 2])
+    requires { specs.GoodKids (specs.make node.now.0) }
+    ensures { specs.view nodes.new ≡ specs.view nodes.old ++ node.now.0 }
+    ensures good { specs.GoodKids (specs.make (specs.view nodes.old)) → specs.GoodKids (specs.make (specs.view nodes.new)) }
+    ensures kept { (e : _) → Mem e heap.old → Mem e heap.new }
+    ensures added {
+        (e : _) → Mem e heap.new
+          → ∥ Mem e heap.old ⊎ specs.Waits query.now (specs.points node.now.0) (specs.view nodes.new) e.index e.distance ∥₁
+    }
+    ensures covers {
+        (x : List ℤ) → Mem x (specs.points node.now.0)
+          → ∥ ((e : _) × (n : specs.Node) × Mem e heap.new × (get_elem? (specs.view nodes.new) e.index ≡ Some n)
+              × Mem x (specs.leaves n)) ∥₁
+    }
+{
+    for child in &node.children {
+        let distance = match child {
+            RTreeNode::Parent(data) => box_distance_2(&data.envelope, query),
+            RTreeNode::Leaf(p) => point_distance_2(query, p),
+        };
+        heap.push(Waiting { distance, index: nodes.len() });
+        nodes.push(child);
+    }
+}
+
+/// What the top of an insertion still has to do.
+#[derive(Drop)]
+enum InsertionAction {
+    PerformSplit(RTreeNode),
+    PerformReinsert(RTreeNode),
+}
+
+impl Model for InsertionAction {
+    ghost Value = { specs.Node };
+    ghost PerformSplit = { λ node. node };
+    ghost PerformReinsert = { λ node. node };
+}
+
+/// An R*-tree of points.
+///
+/// A contract sees the list of its points, in the order of the tree, which depends on how it was built. So contracts
+/// say what the points are up to their order.
+#[derive(Drop)]
+pub struct RTree {
+    root: ParentNode,
+    size: usize,
+
+    ghost sound: { specs.Sound root.1 root.0 × (size ≡ length (specs.points root.0)) },
+}
+
+impl Model for RTree {
+    ghost Value = { List (List ℤ) };
+    ghost RTree = { λ root size. specs.points root.0 };
+}
+
+impl RTree {
+    /// An empty tree.
+    pub fn new() -> RTree
+        ensures { result ≡ [] }
+    {
+        RTree { root: ParentNode { children: Vec::with_capacity(MAX_SIZE + 1), envelope: empty_box() }, size: 0 }
+    }
+
+    /// The number of points.
+    pub fn size(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.size
+    }
+
+    /// The points inside the box, edges included, in the order of the tree.
+    pub fn locate_in_envelope(&self, envelope: AABB) -> Vec<[i32; 2]>
+        ensures { result ≡ specs.keep (specs.inside envelope) self.now }
+    {
+        let mut found = Vec::new();
+        locate_node(&self.root, &envelope, &mut found);
+        found
+    }
+
+    /// Whether the tree holds a point with the coordinates of `p`.
+    pub fn contains(&self, p: &[i32; 2]) -> bool
+        ensures { result ≡ specs.found (specs.inside (specs.spot p.now)) self.now }
+    {
+        contains_node(&self.root, &AABB::from_point(*p))
+    }
+
+    /// A point of the tree with the least squared distance to `query_point`, as the crate's `nearest_neighbor`: the
+    /// nodes wait on a heap by the distance to their box, and the first point that comes off it is the nearest. Of
+    /// points at the same distance, it gives one. The crate also skips nodes by their min-max distance; this doesn't.
+    pub fn nearest_neighbor(&self, query_point: [i32; 2]) -> Option<[i32; 2]>
+        ensures empty { result ≡ None → self.now ≡ [] }
+        ensures nearest {
+            (p : List ℤ) → result ≡ Some p
+              → Mem p self.now × ((q : List ℤ) → Mem q self.now → specs.distance_2 query_point p ≤ specs.distance_2 query_point q)
+        }
+    {
+        let mut nodes: Vec<&RTreeNode> = Vec::new();
+        let mut heap: BinaryHeap<Waiting> = BinaryHeap::new();
+        extend_heap(&mut nodes, &mut heap, &self.root, &query_point);
+        while let Some(next) = heap.pop() {
+            match nodes[next.index] {
+                RTreeNode::Parent(data) => extend_heap(&mut nodes, &mut heap, data, &query_point),
+                RTreeNode::Leaf(p) => return Some(*p),
+            }
+        }
+        None
+    }
+
+    /// Takes a point equal to `t` out of the tree and gives it, or gives `None` and leaves the tree as it is if there is
+    /// none, as the crate's `remove`. Nodes left with few children stay, as in the crate.
+    pub fn remove(&mut self, t: &[i32; 2]) -> Option<[i32; 2]>
+        ensures removed { (p : List ℤ) → result ≡ Some p → (p ≡ t.now) × Perm self.old (p ∷ self.new) }
+        ensures missing { result ≡ None → (self.new ≡ self.old) × (specs.found (specs.inside (specs.spot t.now)) self.old ≡ false) }
+    {
+        if self.root.children.is_empty() || !self.root.envelope.contains_point(t) {
+            return None;
+        }
+        match remove_first_recursive(&mut self.root, t) {
+            Some(p) => {
+                self.size -= 1;
+                Some(p)
+            }
+            None => None,
+        }
+    }
+
+    /// Puts the point in, the R* way.
+    pub fn insert(&mut self, t: [i32; 2])
+        ensures { Perm self.new (self.old ++ t ∷ []) }
+    {
+        let first = recursive_insert(&mut self.root, RTreeNode::Leaf(t), 0);
+        let mut target_height: usize = 0;
+        let mut insertion_stack: Vec<InsertionAction> = Vec::new();
+        match first {
+            InsertionResult::Split(node) => insertion_stack.push(InsertionAction::PerformSplit(node)),
+            InsertionResult::Reinsert(mut nodes_to_reinsert, real_target_height) => {
+                nodes_to_reinsert.reverse();
+                while let Some(node) = nodes_to_reinsert.pop() {
+                    insertion_stack.push(InsertionAction::PerformReinsert(node));
+                }
+                target_height = real_target_height;
+            }
+            InsertionResult::Complete => {}
+        }
+
+        while let Some(next) = insertion_stack.pop() {
+            match next {
+                InsertionAction::PerformSplit(node) => {
+                    let new_root = ParentNode { children: Vec::with_capacity(MAX_SIZE + 1), envelope: empty_box() };
+                    let old_root = std::mem::replace(&mut self.root, new_root);
+                    let new_envelope = old_root.envelope.merged(&envelope_of(&node));
+                    self.root.envelope = new_envelope;
+                    self.root.children.push(RTreeNode::Parent(old_root));
+                    self.root.children.push(node);
+                    target_height = target_height.saturating_add(1);
+                }
+                InsertionAction::PerformReinsert(node_to_reinsert) => {
+                    match forced_insertion(&mut self.root, node_to_reinsert, target_height) {
+                        InsertionResult::Split(node) => insertion_stack.push(InsertionAction::PerformSplit(node)),
+                        InsertionResult::Reinsert(_, _) => panic!("Unexpected reinsert. This is a bug in rstar."),
+                        InsertionResult::Complete => {}
+                    }
+                }
+            }
+        }
+        self.size = match self.size.checked_add(1) {
+            Some(size) => size,
+            None => panic!("a tree can't hold more points"),
+        };
+    }
+}

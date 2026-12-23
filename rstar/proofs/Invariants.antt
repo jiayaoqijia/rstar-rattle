@@ -1,0 +1,120 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rstar.crate.given use
+    choose_subtree-given, contains_node-given, remove_first_recursive-given, extend_heap-given, impl-RTree-nearest_neighbor-given, locate_node-given, envelope_for_children-given, get_split_axis-given, impl-RTree-insert-given, best_split_index-given,
+    split_off-given
+from Rattle.rstar.specs use Covers, GoodKids, Node, Sound, Waits, found, inside, spot, keep, leaves, make, points, view
+from std.List use Mem, List
+from native.List use get_elem?
+from std.Option use some
+from RattleIntegers.Integer use ℤ
+from native.List use length, take
+from std.List use Permᴰ, reverse, ◌++◌, ◌∷◌, []
+from std.Logic use ◌⊎◌
+from RattleGenerated.Prelude use false
+from std.Path use ◌≡◌
+
+abbrev pub remove_first_recursive {𝓁} : remove_first_recursive-given {𝓁, _}
+remove_first_recursive = record {
+  loop-index = λ now. (now.node.old ≡ now.args.node.old) × (now.index ≤ length now.node.old.0)
+    × (found (inside (spot now.t.now)) (points (take now.index now.node.old.0)) ≡ false);
+}
+
+abbrev pub envelope_for_children {𝓁} : envelope_for_children-given {𝓁, _}
+envelope_for_children = record {
+  loop-i = λ now. (now.i ≤ length now.children.now) × (now.children.now ≡ now.args.children.now)
+    × (GoodKids (make now.children.now) → Covers now.envelope (points (take now.i now.children.now)));
+}
+
+abbrev pub split_off {𝓁} : split_off-given {𝓁, _}
+split_off = record {
+  loop-at = λ now. (now.at ≡ now.args.at) × (now.at ≤ length now.children.old)
+    × (now.children.old ++ reverse now.tail ≡ now.args.children.old);
+}
+
+abbrev pub choose_subtree {𝓁} : choose_subtree-given {𝓁, _}
+choose_subtree = record {
+  loop-index = λ now. (0 < length now.node.now.0) × (now.min_index < length now.node.now.0);
+  loop-index1 = λ now. (0 < length now.node.now.0) × (now.min_index < length now.node.now.0);
+  loop-index2 = λ now. (0 < length now.node.now.0) × (now.min_index < length now.node.now.0);
+}
+
+abbrev pub get_split_axis {𝓁} : get_split_axis-given {𝓁, _}
+get_split_axis = record {
+  loop-axis = λ now. Permᴰ now.args.children.old now.children.old
+    × (length now.children.old ≡ length now.args.children.old) × (now.until + 2 ≡ length now.args.children.old);
+  loop-i = λ now. Permᴰ now.args.children.old now.children.old
+    × (length now.children.old ≡ length now.args.children.old) × (now.until + 2 ≡ length now.args.children.old)
+    × (now.i ≤ 3);
+  loop-j = λ now. Permᴰ now.args.children.old now.children.old
+    × (length now.children.old ≡ length now.args.children.old) × (now.until + 2 ≡ length now.args.children.old);
+  loop-k = λ now. Permᴰ now.args.children.old now.children.old
+    × (length now.children.old ≡ length now.args.children.old) × (now.until + 2 ≡ length now.args.children.old);
+  loop-l = λ now. Permᴰ now.args.children.old now.children.old
+    × (length now.children.old ≡ length now.args.children.old) × (now.until + 2 ≡ length now.args.children.old)
+    × (now.l ≤ now.k) × (now.k < now.until);
+  loop-r = λ now. Permᴰ now.args.children.old now.children.old
+    × (length now.children.old ≡ length now.args.children.old) × (now.until + 2 ≡ length now.args.children.old)
+    × (now.k < now.until);
+}
+
+abbrev pub best_split_index {𝓁} : best_split_index-given {𝓁, _}
+best_split_index = record {
+  loop-k = λ now. (7 ≤ length now.children.now) × (3 ≤ now.k) × (now.best_index ≤ length now.children.now);
+  loop-l = λ now. (7 ≤ length now.children.now) × (3 ≤ now.k) × (now.k + 3 ≤ length now.children.now)
+    × (now.best_index ≤ length now.children.now) × (now.l ≤ now.k);
+  loop-r = λ now. (7 ≤ length now.children.now) × (3 ≤ now.k) × (now.k + 3 ≤ length now.children.now)
+    × (now.best_index ≤ length now.children.now);
+}
+
+abbrev pub impl-RTree-insert {𝓁} : impl-RTree-insert-given {𝓁, _}
+impl-RTree-insert = record {
+  loop-nodes_to_reinsert = λ now.
+    now.insertion_stack ++ reverse now.nodes_to_reinsert ≡ reverse now.nodes_to_reinsert-initial;
+  loop-insertion_stack = λ now.
+    Permᴰ (now.args.self.old ++ now.args.t ∷ []) (points now.fields_of-self.root.0 ++ points now.insertion_stack)
+    × Sound now.fields_of-self.root.1 now.fields_of-self.root.0 × GoodKids (make now.insertion_stack);
+}
+
+abbrev pub locate_node {𝓁} : locate_node-given {𝓁, _}
+locate_node = record {
+  loop-child = λ now.
+    (now.found.old ++ keep (inside now.envelope.now) (points now.child-iterator)
+      ≡ now.args.found.old ++ keep (inside now.envelope.now) (points now.node.now.0))
+    × GoodKids (make now.child-iterator);
+}
+
+abbrev pub contains_node {𝓁} : contains_node-given {𝓁, _}
+contains_node = record {
+  loop-child = λ now.
+    (found (inside now.spot.now) (points now.child-iterator) ≡ found (inside now.spot.now) (points now.node.now.0))
+    × GoodKids (make now.child-iterator);
+}
+
+abbrev pub extend_heap {𝓁} : extend_heap-given {𝓁, _}
+extend_heap = record {
+  loop-child = λ now.
+    ((pre : List Node) × (pre ++ now.child-iterator ≡ now.node.now.0)
+      × (view now.nodes.old ≡ view now.args.nodes.old ++ pre))
+    × ((e : _) → Mem e now.args.heap.old → Mem e now.heap.old)
+    × ((e : _) → Mem e now.heap.old
+        → ∥ Mem e now.args.heap.old ⊎ Waits now.query.now (points now.node.now.0) (view now.nodes.old) e.index e.distance ∥₁)
+    × ((x : List ℤ) → Mem x (points now.node.now.0)
+        → ∥ Mem x (points now.child-iterator)
+            ⊎ ((e : _) × (n : Node) × Mem e now.heap.old × (get_elem? (view now.nodes.old) e.index ≡ some n) × Mem x (leaves n)) ∥₁)
+    × GoodKids (make now.child-iterator);
+}
+
+abbrev pub impl-RTree-nearest_neighbor {𝓁} : impl-RTree-nearest_neighbor-given {𝓁, _}
+impl-RTree-nearest_neighbor = record {
+  loop-heap = λ now.
+    ((e : _) → Mem e now.heap → ∥ Waits now.query_point now.self.now (view now.nodes) e.index e.distance ∥₁)
+    × ((x : List ℤ) → Mem x now.self.now
+        → ∥ ((e : _) × (n : Node) × Mem e now.heap × (get_elem? (view now.nodes) e.index ≡ some n) × Mem x (leaves n)) ∥₁)
+    × GoodKids (make (view now.nodes));
+}

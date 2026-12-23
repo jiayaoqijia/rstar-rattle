@@ -1,0 +1,33 @@
+-- Copyright 2026 The rstar-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The laws of the order of the heap in the search for the nearest point: by distance, the least first. They follow
+-- Rattle's tests/dialect/earliest/proofs/Impls.antt (Copyright 2026 Anthropic PBC, Apache-2.0).
+use Rattle.rstar.crate.impls as impls
+use Rattle.core.specs.Traits.Cmp as cmp
+use Rattle.core.specs.Lemmas.Traits.Cmp as laws
+use Rattle.core.specs.Lemmas.Traits.PartialCmp as partial_laws
+from Rattle.rstar.types use Waiting
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub impl-Ord-for-Waiting-total : cmp.IsTotalOrder impls.impl-Ord-for-Waiting-cmp
+impl-Ord-for-Waiting-total = laws.total_on (λ (w : Waiting). w.distance) (laws.backward laws.nat_total)
+
+pub impl-Ord-for-Waiting-matches_partial_cmp :
+    (x y : Waiting) → impls.impl-PartialOrd-for-Waiting-partial_cmp x y ≡ some (impls.impl-Ord-for-Waiting-cmp x y)
+impl-Ord-for-Waiting-matches_partial_cmp _ _ = refl
+
+pub impl-Ord-for-Waiting-matches_eq :
+    (x y : Waiting) → impls.impl-PartialEq-for-Waiting-eq x y ≡ cmp.is_eq (impls.impl-Ord-for-Waiting-cmp x y)
+impl-Ord-for-Waiting-matches_eq _ _ = refl
+
+pub impl-PartialEq-for-Waiting-laws : cmp.IsPartialEquivalence impls.impl-PartialEq-for-Waiting-eq
+impl-PartialEq-for-Waiting-laws = partial_laws.of_ties impl-Ord-for-Waiting-total
+
+pub impl-Eq-for-Waiting-laws : cmp.IsEquivalence impls.impl-PartialEq-for-Waiting-eq
+impl-Eq-for-Waiting-laws = laws.ties impl-Ord-for-Waiting-total
+
+pub impl-PartialOrd-for-Waiting-laws :
+    cmp.IsPartialOrder impls.impl-PartialEq-for-Waiting-eq impls.impl-PartialOrd-for-Waiting-partial_cmp
+impl-PartialOrd-for-Waiting-laws = partial_laws.of_total impl-Ord-for-Waiting-total
